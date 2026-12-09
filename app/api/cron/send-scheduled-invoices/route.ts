@@ -25,6 +25,7 @@ import {
   parseWeekendSendRule,
   type InvoiceSchedule,
 } from "@/lib/invoice-schedule"
+import { sendPaymentReminders } from "@/lib/send-payment-reminders"
 
 const ONE_DAY = 86_400_000
 
@@ -388,7 +389,15 @@ export async function POST(request: Request) {
     }
   }
 
-  return NextResponse.json({ ranAt: now.toISOString(), results })
+  // Reminders run after new invoices go out, so the same job handles both.
+  let reminders: Awaited<ReturnType<typeof sendPaymentReminders>> | { error: string }
+  try {
+    reminders = await sendPaymentReminders({ resend, settingsRow: settings, now, dryRun: !!dryRun })
+  } catch (err) {
+    reminders = { error: err instanceof Error ? err.message : "Reminders failed" }
+  }
+
+  return NextResponse.json({ ranAt: now.toISOString(), results, reminders })
 }
 
 export async function GET() {

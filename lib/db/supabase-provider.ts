@@ -16,8 +16,9 @@ import { normalizeBillFactor } from "../billing"
 import { parseWeekendSendRule } from "../invoice-schedule"
 import { parseSecondaryRemittance } from "../invoice-currency"
 import { normalizeGstNumber } from "../invoice-gst"
+import { reminderDays } from "../payment-reminders"
 
-function rowToClient(row: Record<string, unknown>): Client {
+export function rowToClient(row: Record<string, unknown>): Client {
   return {
     id: row.id as string,
     name: row.name as string,
@@ -86,7 +87,7 @@ function parseChatBillFactors(value: unknown): Record<string, number> {
   return Object.fromEntries(Object.entries(value).filter(([, factor]) => typeof factor === "number" && Number.isFinite(factor)).map(([key, factor]) => [key, normalizeBillFactor(factor)]))
 }
 
-function rowToSettings(row: Record<string, unknown>): Settings {
+export function rowToSettings(row: Record<string, unknown>): Settings {
   return {
     id: row.id as string,
     businessName: row.business_name as string,
@@ -114,6 +115,11 @@ function rowToSettings(row: Record<string, unknown>): Settings {
     timezone: (row.timezone as string) ?? "",
     defaultInvoiceDueDays: Number(row.default_invoice_due_days ?? 30),
     invoiceWeekendRule: parseWeekendSendRule(row.invoice_weekend_rule),
+    paymentRemindersEnabled: row.payment_reminders_enabled === true,
+    paymentReminderFirstDays: reminderDays(row.payment_reminder_first_days, 7),
+    paymentReminderRepeatDays: reminderDays(row.payment_reminder_repeat_days, 3),
+    paymentReminderSubject: (row.payment_reminder_subject as string) ?? "",
+    paymentReminderMessage: (row.payment_reminder_message as string) ?? "",
     displayCurrency: (row.display_currency as string) ?? "",
     secondaryRemittance: parseSecondaryRemittance(row.secondary_remittance),
     agentTimeHosts: parseAgentTimeHosts(row.agent_time_hosts),
@@ -123,7 +129,7 @@ function rowToSettings(row: Record<string, unknown>): Settings {
   }
 }
 
-function rowToInvoice(
+export function rowToInvoice(
   row: Record<string, unknown>,
   lineItems: InvoiceLineItem[]
 ): Invoice {
@@ -144,11 +150,13 @@ function rowToInvoice(
     fxRateDate: (row.fx_rate_date as string | null) ?? null,
     gstNumber: (row.gst_number as string | null) ?? null,
     gstZeroRated: (row.gst_zero_rated as boolean) ?? false,
+    lastReminderAt: (row.last_reminder_at as string | null) ?? null,
+    reminderCount: Number(row.reminder_count ?? 0),
     createdAt: row.created_at as string,
   }
 }
 
-function rowToLineItem(row: Record<string, unknown>): InvoiceLineItem {
+export function rowToLineItem(row: Record<string, unknown>): InvoiceLineItem {
   return {
     id: row.id as string,
     invoiceId: row.invoice_id as string,
@@ -483,6 +491,16 @@ export class SupabaseProvider implements DataProvider {
       row.default_invoice_due_days = updates.defaultInvoiceDueDays
     if (updates.invoiceWeekendRule !== undefined)
       row.invoice_weekend_rule = parseWeekendSendRule(updates.invoiceWeekendRule)
+    if (updates.paymentRemindersEnabled !== undefined)
+      row.payment_reminders_enabled = updates.paymentRemindersEnabled
+    if (updates.paymentReminderFirstDays !== undefined)
+      row.payment_reminder_first_days = reminderDays(updates.paymentReminderFirstDays, 7)
+    if (updates.paymentReminderRepeatDays !== undefined)
+      row.payment_reminder_repeat_days = reminderDays(updates.paymentReminderRepeatDays, 3)
+    if (updates.paymentReminderSubject !== undefined)
+      row.payment_reminder_subject = updates.paymentReminderSubject
+    if (updates.paymentReminderMessage !== undefined)
+      row.payment_reminder_message = updates.paymentReminderMessage
     if (updates.displayCurrency !== undefined)
       row.display_currency = updates.displayCurrency
     if (updates.secondaryRemittance !== undefined)

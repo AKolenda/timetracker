@@ -121,6 +121,13 @@ function shortDate(iso: string): string {
   return format(date, date.getFullYear() === new Date().getFullYear() ? "MMM d" : "MMM d, yyyy")
 }
 
+/** "1 reminder · Dec 7" while an invoice is unpaid and has been chased. */
+function reminderLabel(invoice: Invoice): string | null {
+  const count = invoice.reminderCount ?? 0
+  if (!count || invoice.status === "paid" || !invoice.lastReminderAt) return null
+  return `${count} ${count === 1 ? "reminder" : "reminders"} · ${shortDate(invoice.lastReminderAt)}`
+}
+
 function isPastDue(invoice: Invoice): boolean {
   if (invoice.status === "paid") return false
   if (invoice.dueDate === invoice.issueDate) return false
@@ -922,6 +929,9 @@ export default function InvoicesPage() {
                             ? "Due on receipt"
                             : `Due ${invoiceDueLabel(inv)}`}
                         </span>
+                        {reminderLabel(inv) && (
+                          <span className="block text-xs xl:hidden">{reminderLabel(inv)}</span>
+                        )}
                       </TableCell>
                       <TableCell
                         className={cn(
@@ -932,6 +942,11 @@ export default function InvoicesPage() {
                         )}
                       >
                         {invoiceDueLabel(inv)}
+                        {reminderLabel(inv) && (
+                          <span className="block text-xs font-normal text-muted-foreground">
+                            {reminderLabel(inv)}
+                          </span>
+                        )}
                       </TableCell>
                       <TableCell className="text-right text-sm font-medium tabular-nums">
                         {listTotal(inv).total}
@@ -1015,6 +1030,9 @@ export default function InvoicesPage() {
                     </div>
                     {secondary && (
                       <p className="text-right text-xs text-muted-foreground tabular-nums max-sm:hidden">{secondary}</p>
+                    )}
+                    {reminderLabel(inv) && (
+                      <p className="text-xs text-muted-foreground tabular-nums">{reminderLabel(inv)}</p>
                     )}
                   </div>
                   <InvoiceActionsMenu
