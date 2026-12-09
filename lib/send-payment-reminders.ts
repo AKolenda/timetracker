@@ -140,6 +140,9 @@ export async function sendPaymentReminders({
         text: buildReminderText(email),
         attachments,
         ...replyToHeader(settings.emailReplyTo),
+      }, {
+        // An overlapping or repeated run on the same day cannot email the client twice.
+        idempotencyKey: `payment-reminder/${plan.clientId}/${plan.date}`,
       })
       if (sendError) throw new Error(sendError.message)
 

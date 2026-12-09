@@ -1031,6 +1031,9 @@ export default function InvoicesPage() {
                     {secondary && (
                       <p className="text-right text-xs text-muted-foreground tabular-nums max-sm:hidden">{secondary}</p>
                     )}
+                    {reminderLabel(inv) && (
+                      <p className="text-xs text-muted-foreground tabular-nums">{reminderLabel(inv)}</p>
+                    )}
                   </div>
                   <InvoiceActionsMenu
                     invoice={inv}
