@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { toast } from "sonner"
 import { Save, Eye, DollarSign, Key, CheckCircle2, Trash2 } from "lucide-react"
+import { format, parseISO } from "date-fns"
 
 import { cn } from "@/lib/utils"
 
@@ -25,6 +26,7 @@ import {
   DialogFooter,
   DialogClose,
 } from "@/components/ui/dialog"
+import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
@@ -61,6 +63,15 @@ import {
   WEEKEND_SEND_RULE_LABELS,
   type WeekendSendRule,
 } from "@/lib/invoice-schedule"
+import {
+  DEFAULT_REMINDER_SUBJECT,
+  buildReminderHtml,
+  defaultReminderMessage,
+  planReminders,
+  reminderDays,
+} from "@/lib/payment-reminders"
+import { formatCurrency } from "@/lib/format"
+import { localDateString } from "@/lib/datetime"
 
 const CURRENCIES = [
   { value: "USD", label: "USD — United States Dollar" },
@@ -108,6 +119,17 @@ function emailFormatFields(s: Settings) {
   }
 }
 
+/** The fields the "Save reminders" button writes. */
+function reminderFields(s: Settings) {
+  return {
+    paymentRemindersEnabled: s.paymentRemindersEnabled,
+    paymentReminderFirstDays: s.paymentReminderFirstDays,
+    paymentReminderRepeatDays: s.paymentReminderRepeatDays,
+    paymentReminderSubject: s.paymentReminderSubject,
+    paymentReminderMessage: s.paymentReminderMessage,
+  }
+}
+
 const sameFields = (a: object, b: object) => JSON.stringify(a) === JSON.stringify(b)
 
 /** "Unsaved changes" while the form differs from what is stored, "Saved" right after a save. */
@@ -145,6 +167,9 @@ export default function SettingsPage() {
   const [emailSaving, setEmailSaving] = useState(false)
   const [emailSaved, setEmailSaved] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [reminderSaving, setReminderSaving] = useState(false)
+  const [reminderSaved, setReminderSaved] = useState(false)
+  const [reminderPreview, setReminderPreview] = useState<string | null>(null)
   const [payoutOpen, setPayoutOpen] = useState(false)
   const [resendKey, setResendKey] = useState("")
   const [resendSaving, setResendSaving] = useState(false)
@@ -215,6 +240,25 @@ export default function SettingsPage() {
       toast.error("Failed to save email format")
     } finally {
       setEmailSaving(false)
+    }
+  }
+
+  async function handleReminderSave() {
+    const fields = {
+      ...reminderFields(form),
+      paymentReminderFirstDays: reminderDays(form.paymentReminderFirstDays, 7),
+      paymentReminderRepeatDays: reminderDays(form.paymentReminderRepeatDays, 3),
+    }
+    setReminderSaving(true)
+    try {
+      await updateSettings(fields)
+      setForm({ ...form, ...fields })
+      setReminderSaved(true)
+      toast.success(fields.paymentRemindersEnabled ? "Payment reminders on" : "Payment reminders saved")
+    } catch {
+      toast.error("Failed to save payment reminders")
+    } finally {
+      setReminderSaving(false)
     }
   }
 
@@ -360,6 +404,48 @@ export default function SettingsPage() {
     emailFormatFields(data.settings)
   )
 
+  const reminderDirty = !sameFields(reminderFields(form), reminderFields(data.settings))
+  const reminderTimezone = form.timezone || browserTimezone
+  const reminderToday = localDateString(new Date(), reminderTimezone)
+  const reminderPlans = planReminders(
+    data.invoices,
+    {
+      firstDays: reminderDays(form.paymentReminderFirstDays, 7),
+      repeatDays: reminderDays(form.paymentReminderRepeatDays, 3),
+    },
+    new Date(),
+    reminderTimezone
+  ).filter((plan) => plan.invoices.length)
+  const reminderHtml = (clientId: string) => {
+    const plan = reminderPlans.find((p) => p.clientId === clientId)
+    if (!plan) return ""
+    return buildReminderHtml({
+      client: { name: data.clients.find((c) => c.id === clientId)?.name ?? "Client" },
+      business: {
+        name: senderName,
+        email: form.businessEmail,
+        phone: form.businessPhone,
+        address: form.businessAddress,
+      },
+      invoices: plan.invoices,
+      remittance: {
+        firstName: form.remittanceFirstName,
+        lastName: form.remittanceLastName,
+        bankName: form.remittanceBankName,
+        routingNumber: form.remittanceRoutingNumber,
+        accountNumber: form.remittanceAccountNumber,
+        notes: form.remittanceNotes,
+      },
+      secondaryAccount: data.settings.secondaryRemittance ?? null,
+      template: {
+        subject: form.paymentReminderSubject,
+        message: form.paymentReminderMessage,
+        signature: form.emailSignature || "Thanks,\n{{businessName}}",
+        accentColor: form.emailAccentColor || "#111827",
+      },
+    })
+  }
+
   return (
     <>
       <PageHeader
@@ -382,6 +468,7 @@ export default function SettingsPage() {
             <SelectItem value="agent-time">Agent Time</SelectItem>
             <SelectItem value="email-integration">Email integration</SelectItem>
             <SelectItem value="email-format">Email format</SelectItem>
+            <SelectItem value="payment-reminders">Payment reminders</SelectItem>
           </SelectContent>
         </Select>}
         actions={
@@ -1206,6 +1293,153 @@ export default function SettingsPage() {
             </Button>
           </CardFooter>
         </Card>
+
+        <Card id="settings-payment-reminders" className="scroll-mt-20 max-sm:gap-4 max-sm:py-4 max-sm:[&_[data-slot=card-header]]:px-3 max-sm:[&_[data-slot=card-content]]:px-3 max-sm:[&_[data-slot=card-footer]]:px-3">
+          <CardHeader>
+            <CardTitle className="text-sm font-medium">Payment reminders</CardTitle>
+            <CardDescription className="text-xs max-sm:hidden">
+              Each client gets one email listing all of their unpaid invoices,
+              with each invoice attached as a PDF. Marking an invoice Paid stops
+              its reminders. Never sent on a Saturday or Sunday; a reminder due
+              on a weekend goes out Monday.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="grid gap-4">
+            <label htmlFor="reminders-enabled" className="flex w-full cursor-pointer items-start gap-3 max-sm:min-h-11 pointer-coarse:min-h-11">
+              <Checkbox
+                id="reminders-enabled"
+                checked={form.paymentRemindersEnabled}
+                onCheckedChange={(v) => setForm({ ...form, paymentRemindersEnabled: !!v })}
+                className="mt-0.5"
+              />
+              <span className="grid gap-0.5">
+                <span className="text-sm font-medium">Email clients about unpaid invoices</span>
+                <span className="text-xs text-muted-foreground">
+                  Uses the From, Reply-to, signature and accent color from Email format.
+                </span>
+              </span>
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="grid content-start gap-2">
+                <Label htmlFor="reminder-first">First reminder after</Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="reminder-first"
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={form.paymentReminderFirstDays}
+                    onChange={(e) =>
+                      setForm({ ...form, paymentReminderFirstDays: parseInt(e.target.value) || 0 })
+                    }
+                    className="w-20 tabular-nums"
+                  />
+                  <span className="text-xs text-muted-foreground">days</span>
+                </div>
+              </div>
+              <div className="grid content-start gap-2">
+                <Label htmlFor="reminder-repeat">Then every</Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="reminder-repeat"
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={form.paymentReminderRepeatDays}
+                    onChange={(e) =>
+                      setForm({ ...form, paymentReminderRepeatDays: parseInt(e.target.value) || 0 })
+                    }
+                    className="w-20 tabular-nums"
+                  />
+                  <span className="text-xs text-muted-foreground">days</span>
+                </div>
+              </div>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="reminder-subject">Subject line</Label>
+              <Input
+                id="reminder-subject"
+                value={form.paymentReminderSubject}
+                onChange={(e) => setForm({ ...form, paymentReminderSubject: e.target.value })}
+                placeholder={DEFAULT_REMINDER_SUBJECT}
+              />
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="reminder-message">Message</Label>
+              <Textarea
+                id="reminder-message"
+                value={form.paymentReminderMessage}
+                onChange={(e) => setForm({ ...form, paymentReminderMessage: e.target.value })}
+                rows={5}
+                placeholder={defaultReminderMessage(2)}
+              />
+              <p className="text-xs text-muted-foreground">
+                Leave empty for the wording shown, which adjusts for one invoice.
+                Variables: <code className="font-mono">{"{{clientName}}"}</code>{" "}
+                <code className="font-mono">{"{{invoices}}"}</code>{" "}
+                <code className="font-mono">{"{{count}}"}</code>{" "}
+                <code className="font-mono">{"{{total}}"}</code>{" "}
+                <code className="font-mono">{"{{businessName}}"}</code>
+              </p>
+            </div>
+            <Separator />
+            <div className="grid gap-2">
+              <p className="text-sm font-medium">
+                {form.paymentRemindersEnabled ? "Next reminders" : "Reminders that would go out"}
+              </p>
+              {reminderPlans.length ? (
+                <ul className="divide-y rounded-md border" aria-label="Next reminders">
+                  {reminderPlans.map((plan) => {
+                    const client = data.clients.find((c) => c.id === plan.clientId)
+                    const noEmail = !(client?.invoiceEmail || client?.email)
+                    return (
+                      <li key={plan.clientId} className="flex items-center gap-3 py-2 pr-1 pl-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center gap-2">
+                            {client && (
+                              <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ backgroundColor: client.color }} />
+                            )}
+                            <span className="min-w-0 truncate text-sm font-medium">{client?.name ?? "—"}</span>
+                            <span className="ml-auto shrink-0 text-sm font-medium tabular-nums">{formatCurrency(plan.total)}</span>
+                          </div>
+                          <p className="truncate text-xs text-muted-foreground tabular-nums">
+                            {plan.date === reminderToday ? "Today" : format(parseISO(plan.date), "EEE, MMM d")}
+                            {" · "}
+                            {plan.invoices.map((i) => i.invoiceNumber).join(", ")}
+                            {noEmail && <span className="text-destructive"> · No email address</span>}
+                          </p>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          onClick={() => setReminderPreview(plan.clientId)}
+                          aria-label={`Preview reminder to ${client?.name ?? "client"}`}
+                          title="Preview email"
+                          className="max-sm:size-11"
+                        >
+                          <Eye className="size-3.5" />
+                        </Button>
+                      </li>
+                    )
+                  })}
+                </ul>
+              ) : (
+                <p className="text-xs text-muted-foreground">No unpaid invoices.</p>
+              )}
+            </div>
+          </CardContent>
+          <CardFooter className="justify-end gap-3">
+            <SaveStatus dirty={reminderDirty} saved={reminderSaved} />
+            <Button
+              size="sm"
+              onClick={handleReminderSave}
+              disabled={reminderSaving}
+              data-testid="settings-save-reminders"
+            >
+              {reminderSaving ? "Saving..." : "Save reminders"}
+            </Button>
+          </CardFooter>
+        </Card>
       </div>
 
       {/* Payout Threshold Dialog */}
@@ -1320,6 +1554,24 @@ export default function SettingsPage() {
             <DialogTitle>Invoice Email Preview</DialogTitle>
           </div>
           <InvoiceDocumentView doc={sampleDoc} />
+        </DialogContent>
+      </Dialog>
+      <Dialog open={!!reminderPreview} onOpenChange={(open) => !open && setReminderPreview(null)}>
+        <DialogContent className="max-h-[90vh] w-[95vw] gap-0 overflow-hidden p-0 sm:max-w-2xl">
+          <div className="border-b px-6 py-3">
+            <DialogTitle>Reminder email preview</DialogTitle>
+            <DialogDescription className="text-xs">
+              PDFs of the listed invoices are attached when it sends.
+            </DialogDescription>
+          </div>
+          {reminderPreview && (
+            <iframe
+              title="Reminder email preview"
+              srcDoc={reminderHtml(reminderPreview)}
+              sandbox=""
+              className="h-[70vh] w-full bg-[#f3f4f6]"
+            />
+          )}
         </DialogContent>
       </Dialog>
     </>

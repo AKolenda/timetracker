@@ -1,5 +1,5 @@
 import { formatCurrency } from "./format"
-import type { SecondaryTotal } from "./invoice-currency"
+import type { PaymentAccount, SecondaryTotal } from "./invoice-currency"
 import { buildInvoiceDocument } from "./invoice-document"
 import type { InvoiceGst } from "./invoice-gst"
 
@@ -58,7 +58,7 @@ export function applyEmailTemplateVariables(
   return template.replace(/\{\{(\w+)\}\}/g, (_, key) => vars[key] ?? "")
 }
 
-function escapeHtml(s: string): string {
+export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
@@ -67,7 +67,7 @@ function escapeHtml(s: string): string {
     .replace(/'/g, "&#039;")
 }
 
-function nl2br(s: string): string {
+export function nl2br(s: string): string {
   return escapeHtml(s).replace(/\n/g, "<br/>")
 }
 
@@ -89,13 +89,13 @@ export function buildSubject(data: EmailInvoiceData): string {
   })
 }
 
-const BOX =
+export const BOX =
   "background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;padding:14px 16px;"
-const MONO = "font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
-const MUTED = "color:#6b7280;"
+export const MONO = "font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;"
+export const MUTED = "color:#6b7280;"
 
 /** Two boxes side by side, or one full-width box. */
-function boxRow(cells: string[]): string {
+export function boxRow(cells: string[]): string {
   if (cells.length === 1) return `<div style="${BOX}margin-top:10px;">${cells[0]}</div>`
   return `
     <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:separate;border-spacing:0;margin-top:10px;">
@@ -108,12 +108,47 @@ function boxRow(cells: string[]): string {
     </table>`
 }
 
-function isLightColor(color: string): boolean {
+export function isLightColor(color: string): boolean {
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(color.trim())?.[1]
   if (!hex) return false
   const full = hex.length === 3 ? hex.replace(/./g, "$&$&") : hex
   const [r, g, b] = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16))
   return 0.299 * r + 0.587 * g + 0.114 * b > 150
+}
+
+/** One block of text per payment account. */
+export function paymentAccountsText(accounts: PaymentAccount[]): string[] {
+  return accounts.map((account) =>
+    [
+      account.heading ? `${account.heading}: ${account.amount}` : "",
+      ...account.lines.map((l) => `${l.label}: ${l.value}`),
+      account.notes,
+    ]
+      .filter(Boolean)
+      .join("\n")
+  )
+}
+
+/** The payment account boxes, side by side when there are two. */
+export function paymentAccountsHtml(accounts: PaymentAccount[]): string {
+  if (!accounts.length) return ""
+  return boxRow(
+    accounts.map((account) => {
+      const heading = account.heading
+        ? `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-bottom:8px;"><tr><td style="font-size:14px;font-weight:700;">${escapeHtml(account.heading)}</td><td style="font-size:14px;font-weight:700;text-align:right;white-space:nowrap;${MONO}">${escapeHtml(account.amount)}</td></tr></table>`
+        : ""
+      const lines = account.lines
+        .map(
+          (l) =>
+            `<tr><td style="padding:2px 12px 2px 0;font-size:13px;${MUTED}white-space:nowrap;vertical-align:top;">${escapeHtml(l.label)}</td><td style="padding:2px 0;font-size:13px;${l.mono ? MONO : ""}">${escapeHtml(l.value)}</td></tr>`
+        )
+        .join("")
+      const notes = account.notes
+        ? `<p style="margin:8px 0 0;font-size:12px;${MUTED}">${nl2br(account.notes)}</p>`
+        : ""
+      return `${heading}<table role="presentation" cellpadding="0" cellspacing="0">${lines}</table>${notes}`
+    })
+  )
 }
 
 /** The filled-in greeting and signature, and the invoice laid out for display. */
@@ -158,15 +193,7 @@ export function buildEmailText(data: EmailInvoiceData): string {
       ...(doc.converted ? [pair(doc.converted.label, doc.converted.value), doc.converted.note] : []),
     ].join("\n"),
     doc.notes,
-    ...doc.accounts.map((account) =>
-      [
-        account.heading ? `${account.heading}: ${account.amount}` : "",
-        ...account.lines.map((l) => pair(l.label, l.value)),
-        account.notes,
-      ]
-        .filter(Boolean)
-        .join("\n")
-    ),
+    ...paymentAccountsText(doc.accounts),
     signature,
   ]
   return sections.filter((section) => section.trim()).join("\n\n") + "\n"
@@ -229,24 +256,6 @@ export function buildEmailHtml(data: EmailInvoiceData): string {
         ${doc.converted ? `<p style="margin:2px 0 0;font-size:11px;color:#9ca3af;text-align:right;">${escapeHtml(doc.converted.note)}</p>` : ""}
       </div>`
 
-  const accountsHtml = doc.accounts.length
-    ? boxRow(
-        doc.accounts.map((account) => {
-          const heading = account.heading
-            ? `<table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-bottom:8px;"><tr><td style="font-size:14px;font-weight:700;">${escapeHtml(account.heading)}</td><td style="font-size:14px;font-weight:700;text-align:right;white-space:nowrap;${MONO}">${escapeHtml(account.amount)}</td></tr></table>`
-            : ""
-          const lines = account.lines
-            .map(
-              (l) =>
-                `<tr><td style="padding:2px 12px 2px 0;font-size:13px;${MUTED}white-space:nowrap;vertical-align:top;">${escapeHtml(l.label)}</td><td style="padding:2px 0;font-size:13px;${l.mono ? MONO : ""}">${escapeHtml(l.value)}</td></tr>`
-            )
-            .join("")
-          const notes = account.notes ? line(account.notes, "font-size:12px;margin-top:8px;") : ""
-          return `${heading}<table role="presentation" cellpadding="0" cellspacing="0">${lines}</table>${notes}`
-        })
-      )
-    : ""
-
   // Phones stack paired boxes; email apps that ignore <style> keep them side by side.
   return `
     <style>@media (max-width:480px){.tt-col{display:block!important;width:100%!important;padding:0!important}.tt-col+.tt-col{padding-top:10px!important}}</style>
@@ -273,7 +282,7 @@ export function buildEmailHtml(data: EmailInvoiceData): string {
         ${itemsHtml}
         ${totalsHtml}
         ${doc.notes ? `<div style="${BOX}margin-top:10px;font-size:13px;color:#374151;">${nl2br(doc.notes)}</div>` : ""}
-        ${accountsHtml}
+        ${paymentAccountsHtml(doc.accounts)}
 
         ${signatureHtml}
       </div>

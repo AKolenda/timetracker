@@ -102,6 +102,15 @@ export interface Settings {
   defaultInvoiceDueDays: number
   /** Where a scheduled invoice email that lands on a weekend goes instead. */
   invoiceWeekendRule: WeekendSendRule
+  /** Email clients about invoices still unpaid after a while; never on a weekend. */
+  paymentRemindersEnabled: boolean
+  /** Days after an invoice is issued before its first reminder. */
+  paymentReminderFirstDays: number
+  /** Days between follow-up reminders. */
+  paymentReminderRepeatDays: number
+  /** Reminder subject and message; empty uses the built-in wording. */
+  paymentReminderSubject: string
+  paymentReminderMessage: string
   displayCurrency: string
   /** Optional second bank account offered on invoices, in a currency other than USD. */
   secondaryRemittance?: SecondaryRemittance
@@ -131,6 +140,9 @@ export interface Invoice {
   /** GST details saved when the invoice is issued; drafts follow settings and the client. */
   gstNumber?: string | null
   gstZeroRated?: boolean
+  /** When a payment reminder last listed this invoice, and how many have. */
+  lastReminderAt?: string | null
+  reminderCount?: number
   createdAt: string
 }
 
@@ -204,6 +216,11 @@ export const defaultSettings: Settings = {
   timezone: "",
   defaultInvoiceDueDays: 30,
   invoiceWeekendRule: "monday",
+  paymentRemindersEnabled: false,
+  paymentReminderFirstDays: 7,
+  paymentReminderRepeatDays: 3,
+  paymentReminderSubject: "",
+  paymentReminderMessage: "",
   displayCurrency: "",
   secondaryRemittance: emptySecondaryRemittance,
 }
