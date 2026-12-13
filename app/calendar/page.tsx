@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import {
   addMonths,
   subMonths,
@@ -30,6 +30,7 @@ import { formatHours } from "@/lib/format"
 import { billedSeconds } from "@/lib/billing"
 import { cn } from "@/lib/utils"
 import { scheduledSendsUntil } from "@/lib/invoice-schedule"
+import type { InvoiceSendOverride } from "@/app/api/invoice-send-override/route"
 
 interface DayData {
   earnings: number
@@ -42,6 +43,7 @@ interface DayData {
     clientName: string
     color: string
     autoSend: boolean
+    time?: string
   }[]
 }
 
@@ -84,6 +86,34 @@ export default function CalendarPage() {
   const { data, getProject, getClient } = useStore()
   const [currentMonth, setCurrentMonth] = useState(new Date())
   const [selectedDate, setSelectedDate] = useState<Date | null>(() => new Date())
+  const [sendOverride, setSendOverride] = useState<InvoiceSendOverride | null>(null)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    function expireOverride(scheduledAt: number) {
+      const remaining = scheduledAt - Date.now()
+      if (remaining > 0) {
+        timeout = setTimeout(() => expireOverride(scheduledAt), Math.min(remaining, 2_147_483_647))
+      } else {
+        setSendOverride(null)
+      }
+    }
+    fetch("/api/invoice-send-override", { signal: controller.signal })
+      .then((response) => response.ok ? response.json() : null)
+      .then((override: InvoiceSendOverride | null) => {
+        if (controller.signal.aborted || !override) return
+        setSendOverride(override)
+        expireOverride(Date.parse(override.scheduledAt))
+      })
+      .catch(() => {
+        // Recurring dates remain available when the server override cannot load.
+      })
+    return () => {
+      controller.abort()
+      clearTimeout(timeout)
+    }
+  }, [])
 
   const monthStart = startOfMonth(currentMonth)
   const monthEnd = endOfMonth(currentMonth)
@@ -132,8 +162,10 @@ export default function CalendarPage() {
     const horizonEndKey = format(horizonEnd, "yyyy-MM-dd")
     const { invoiceWeekendRule, timezone } = data.settings
     for (const client of data.clients) {
-      if (!client.invoiceScheduleEnabled) continue
-      const sends = scheduledSendsUntil(
+      const override = sendOverride?.clientId === client.id &&
+        !client.invoiceScheduleEnabled && client.invoiceScheduleAutoSend ? sendOverride : null
+      if (!client.invoiceScheduleEnabled && !override) continue
+      const sends = override ? [override.date] : scheduledSendsUntil(
         {
           weeks: client.invoiceScheduleWeeks,
           anchor: client.invoiceScheduleAnchor,
@@ -151,13 +183,14 @@ export default function CalendarPage() {
           clientName: client.name,
           color: client.color,
           autoSend: client.invoiceScheduleAutoSend,
+          time: override?.time,
         })
         map.set(key, existing)
       }
     }
 
     return map
-  }, [data.timeEntries, data.expenses, data.invoices, data.clients, data.settings, getProject, currentMonth])
+  }, [data.timeEntries, data.expenses, data.invoices, data.clients, data.settings, getProject, currentMonth, sendOverride])
 
   const monthTotals = useMemo(() => {
     const monthStart = startOfMonth(currentMonth)
@@ -590,7 +623,7 @@ export default function CalendarPage() {
                                   </span>
                                 </div>
                                 <span className="shrink-0 text-xs font-medium text-warning-foreground">
-                                  {s.autoSend ? "Auto-send" : "Draft only"}
+                                  {s.time ?? (s.autoSend ? "Auto-send" : "Draft only")}
                                 </span>
                               </div>
                             ))}
