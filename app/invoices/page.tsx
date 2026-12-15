@@ -4,6 +4,8 @@ import Link from "next/link"
 import { useMemo, useState } from "react"
 import {
   Plus,
+  Copy,
+  ExternalLink,
   Send,
   Trash2,
   FileText,
@@ -210,11 +212,86 @@ function StatusMenu({
   )
 }
 
+function wiseAmount(invoice: Invoice) {
+  if (invoice.status !== "sent" && invoice.status !== "overdue") return null
+  const total = secondaryTotal(invoice, null, null, null)
+  return total?.currency === "AUD" && Number.isFinite(total.amount) && total.amount > 0
+    ? total.amount.toFixed(2)
+    : null
+}
+
+function WiseRequest({ invoice, clientName, onClose }: {
+  invoice: Invoice
+  clientName: string
+  onClose: () => void
+}) {
+  const key = `wise-tag:${invoice.clientId}`
+  const [tag, setTag] = useState(() => localStorage.getItem(key) ?? "")
+  const amount = wiseAmount(invoice)!
+  const reference = invoice.invoiceNumber
+
+  async function copy(value: string) {
+    try {
+      await navigator.clipboard.writeText(value)
+      toast.success("Copied")
+    } catch {
+      toast.error("Select the text to copy it manually")
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose() }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Request via Wise</DialogTitle>
+          <DialogDescription>{clientName} · {reference}</DialogDescription>
+        </DialogHeader>
+        <div className="grid min-w-0 gap-2" data-wise-request data-amount={amount}
+          data-reference={reference} data-tag={tag}>
+          <Label htmlFor="wise-tag">Client Wisetag</Label>
+          <div className="flex items-center gap-2">
+            <Input id="wise-tag" placeholder="@wisetag" value={tag} maxLength={64}
+              onChange={(event) => {
+                const value = event.target.value.trim()
+                setTag(value)
+                localStorage.setItem(key, value)
+              }} />
+            <Button variant="ghost" size="icon" disabled={!tag} aria-label="Copy Wisetag" onClick={() => copy(tag)}><Copy /></Button>
+          </div>
+          <p className="text-xs text-muted-foreground">Saved for this client in this browser.</p>
+          {[[ "Amount (AUD)", amount ], [ "Note", reference ]].map(([label, value]) => (
+            <div key={label} className="flex items-center gap-2 border-t pt-2">
+              <span className="text-muted-foreground">{label}</span>
+              <span className="ml-auto select-all font-medium break-all tabular-nums">{value}</span>
+              <Button variant="ghost" size="icon" aria-label={`Copy ${label}`} onClick={() => copy(value)}><Copy /></Button>
+            </div>
+          ))}
+        </div>
+        <p className="text-sm text-muted-foreground">
+          On desktop, click the Wise Request extension to open Wise. Choose Request, select the client and AUD, then click the extension again to fill the amount and note.
+        </p>
+        <details className="text-sm">
+          <summary className="cursor-pointer">Set up the Chrome extension</summary>
+          <p className="mt-2 text-muted-foreground">
+            Extract the <a className="underline" href="https://github.com/AKolenda/timetracker/archive/refs/heads/master.zip">project ZIP</a>.
+            In Chrome’s extensions page, enable Developer mode, choose Load unpacked and select the wise-request folder. Pin Wise Request.
+          </p>
+        </details>
+        <p className="text-sm">Check for an existing request before sending in Wise.</p>
+        <Button asChild variant="outline">
+          <a href="https://wise.com/home" target="_blank" rel="noopener noreferrer">Open Wise manually <ExternalLink /></a>
+        </Button>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 /** Secondary row actions; Preview stays visible beside it on desktop and joins the menu on phones. */
 function InvoiceActionsMenu({
   invoice,
   downloading,
   sending,
+  onWise,
   onPreview,
   onStatusChange,
   onDownload,
@@ -226,6 +303,7 @@ function InvoiceActionsMenu({
   invoice: Invoice
   downloading: boolean
   sending: boolean
+  onWise: () => void
   onPreview?: () => void
   onStatusChange?: (status: Invoice["status"]) => void
   onDownload: () => void
@@ -275,6 +353,11 @@ function InvoiceActionsMenu({
         <DropdownMenuItem className="max-sm:min-h-11" onClick={onSend} disabled={sending}>
           <Send className="size-4" /> {reissue ? "Reissue invoice" : "Send invoice"}
         </DropdownMenuItem>
+        {wiseAmount(invoice) && (
+          <DropdownMenuItem className="max-sm:min-h-11" onClick={onWise}>
+            <ExternalLink className="size-4" /> Request via Wise
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem className="max-sm:min-h-11" onClick={onDownload} disabled={downloading}>
           <Download className="size-4" /> Download PDF
         </DropdownMenuItem>
@@ -317,6 +400,8 @@ export default function InvoicesPage() {
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null)
   const [editInvoice, setEditInvoice] = useState<Invoice | null>(null)
   const [sendInvoice, setSendInvoice] = useState<Invoice | null>(null)
+  const [wiseId, setWiseId] = useState<string | null>(null)
+  const wiseInvoice = data.invoices.find((inv) => inv.id === wiseId)
   const [deleteTarget, setDeleteTarget] = useState<Invoice | null>(null)
   const [sendingId, setSendingId] = useState<string | null>(null)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
@@ -979,6 +1064,7 @@ export default function InvoicesPage() {
                             invoice={inv}
                             downloading={downloadingId === inv.id}
                             sending={sendingId === inv.id}
+                            onWise={() => setWiseId(inv.id)}
                             onDownload={() => handleDownload(inv)}
                             onEdit={() => openEdit(inv)}
                             onSend={() => openSend(inv)}
@@ -1041,6 +1127,7 @@ export default function InvoicesPage() {
                     sending={sendingId === inv.id}
                     onPreview={() => setPreviewInvoice(inv)}
                     onStatusChange={(status) => handleStatusChange(inv.id, status)}
+                    onWise={() => setWiseId(inv.id)}
                     onDownload={() => handleDownload(inv)}
                     onEdit={() => openEdit(inv)}
                     onSend={() => openSend(inv)}
@@ -1057,6 +1144,12 @@ export default function InvoicesPage() {
         </CardContent>
       </Card>
       <InvoiceEstimatePreview selected={invoiceEstimates.find((estimate) => estimate.id === estimateId)} onClose={() => setEstimateId(null)} onCreateInvoice={openCreateFor} />
+
+      {wiseInvoice && wiseAmount(wiseInvoice) && (
+        <WiseRequest key={wiseInvoice.id} invoice={wiseInvoice}
+          clientName={getClient(wiseInvoice.clientId)?.name ?? "Unknown client"}
+          onClose={() => setWiseId(null)} />
+      )}
 
       {/* Create Invoice Dialog — full-width responsive */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
