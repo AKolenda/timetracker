@@ -51,14 +51,30 @@ chrome.tabs.onRemoved.addListener((id) =>
 async function fillRequest({ amount, reference, tag }) {
   if (location.origin !== "https://wise.com") return false
   const summary = `${tag} · AUD ${amount} · ${reference}`
+  function visible(element) {
+    return (
+      element.checkVisibility({
+        visibilityProperty: true,
+        opacityProperty: true,
+      }) &&
+      element.getBoundingClientRect().width > 0 &&
+      element.getBoundingClientRect().height > 0
+    )
+  }
   function selectedAud(input, form) {
     // Inspect only the displayed selection next to the amount, never the list of options.
     for (let group = input.parentElement; group; group = group.parentElement) {
       const controls = [
-        ...group.querySelectorAll(
-          'select, [role="combobox"], button[aria-haspopup="listbox"], button[aria-label*="currency" i]'
-        ),
-      ].filter((control) => control.getClientRects().length)
+        ...group.querySelectorAll('select, [role="combobox"], button'),
+      ].filter(
+        (control) =>
+          visible(control) &&
+          (!(control instanceof HTMLButtonElement) ||
+            control.matches(
+              '[aria-haspopup="listbox"], [aria-label*="currency" i], [role="combobox"]'
+            ) ||
+            /^[A-Z]{3}$/.test(control.innerText.trim()))
+      )
       if (controls.length) {
         if (controls.length !== 1) return false
         const control = controls[0]
@@ -66,7 +82,11 @@ async function fillRequest({ amount, reference, tag }) {
           return !control.multiple && control.value === "AUD"
         }
         if (control.getAttribute("aria-expanded") === "true") return false
-        return (control.value ?? control.innerText).trim() === "AUD"
+        const selection =
+          control instanceof HTMLInputElement
+            ? control.value
+            : control.innerText
+        return selection.trim() === "AUD"
       }
       if (group === form) break
     }
@@ -78,10 +98,7 @@ async function fillRequest({ amount, reference, tag }) {
       ...document.querySelectorAll(
         'input:not([type]), input[type="text"], input[type="number"], input[type="tel"], textarea'
       ),
-    ].filter(
-      (field) =>
-        field.getClientRects().length && !field.disabled && !field.readOnly
-    )
+    ].filter((field) => visible(field) && !field.disabled && !field.readOnly)
     function find(pattern) {
       const matches = fields.filter((field) =>
         pattern.test(
