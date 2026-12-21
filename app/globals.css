@@ -199,3 +199,11 @@
     padding-inline: 0;
   }
 }
+
+/* The tracker's AI chat, docked: the page and its toasts make room for it. */
+html[data-chat-docked] [data-slot="sidebar-inset"] {
+  margin-right: calc(var(--chat-dock) + 0.5rem);
+}
+html[data-chat-docked] [data-sonner-toaster][data-x-position="right"] {
+  right: calc(var(--chat-dock) + 24px);
+}

@@ -1,5 +1,6 @@
 import type { TimeEntry } from "./types.ts"
 import { normalizeBillFactor } from "./billing.ts"
+import { chatText as text, readAnswer, resolveIds, type ChatAnswer, type ChatTurn } from "./ai-chat.ts"
 
 /**
  * The invoice preview's AI chat. The browser sends the client's unbilled entries and the
@@ -8,8 +9,6 @@ import { normalizeBillFactor } from "./billing.ts"
  * through the store, so the preview, the time log and the Create invoice dialog agree.
  */
 
-export type ChatTurn = { role: "user" | "assistant"; text: string }
-export type ChatSuggestion = { label: string; prompt: string }
 export type InvoiceProposal = {
   title: string
   /** Entries sharing a label bill as one invoice line. */
@@ -20,12 +19,7 @@ export type InvoiceProposal = {
   billFactor: { factor: number; entryIds: string[] }[]
   rename: { entryId: string; description: string }[]
 }
-export type InvoiceChatAnswer = { reply: string; proposal: InvoiceProposal | null; suggestions: ChatSuggestion[] }
-export type ChatStep = { id: string; label: string; status: "running" | "done" | "failed"; ms?: number }
-export type ChatStreamEvent =
-  | { type: "step"; step: ChatStep }
-  | { type: "answer"; answer: InvoiceChatAnswer; provider: string }
-  | { type: "error"; message: string }
+export type InvoiceChatAnswer = ChatAnswer<InvoiceProposal>
 
 /** One unbilled entry, as the browser sends it. */
 export type ChatEntry = {
@@ -46,7 +40,6 @@ export type ChatEntry = {
 
 export type ChatRequest = { clientName: string; currency: string; today: string; entries: ChatEntry[]; turns: ChatTurn[] }
 
-export const MAX_TURNS = 16
 export const MAX_ENTRIES = 600
 
 export function emptyProposal(title = ""): InvoiceProposal {
@@ -81,37 +74,16 @@ export function describeProposal(proposal: InvoiceProposal): string[] {
 
 export const proposalIsEmpty = (proposal: InvoiceProposal) => describeProposal(proposal).length === 0
 
-const text = (value: unknown, max: number) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "")
-
 /**
  * Reads the model's JSON answer and keeps only what can be applied: known entry ids, each
  * entry in at most one of group, ungroup and delete, factors from 0 to 1, and non-empty labels.
  * `ids` maps the short ids the model saw (e1, e2…) to entry ids.
  */
 export function parseAnswer(raw: string, ids: Map<string, string>): InvoiceChatAnswer {
-  const start = raw.indexOf("{")
-  const end = raw.lastIndexOf("}")
-  let data: Record<string, unknown> | null = null
-  if (start >= 0 && end > start) {
-    try {
-      data = JSON.parse(raw.slice(start, end + 1)) as Record<string, unknown>
-    } catch {
-      data = null
-    }
-  }
-  if (!data) return { reply: raw.trim().slice(0, 4000) || "I couldn't answer that. Try asking again.", proposal: null, suggestions: [] }
-
-  const resolve = (value: unknown) => {
-    const list = Array.isArray(value) ? value : []
-    return [...new Set(list.map((id) => ids.get(String(id).trim())).filter((id): id is string => Boolean(id)))]
-  }
-  const claimed = new Set<string>()
-  const claim = (list: string[]) => list.filter((id) => (claimed.has(id) ? false : (claimed.add(id), true)))
-
-  let proposal: InvoiceProposal | null = null
-  const p = data.proposal
-  if (p && typeof p === "object") {
-    const source = p as Record<string, unknown>
+  return readAnswer(raw, (source) => {
+    const resolve = (value: unknown) => resolveIds(value, ids)
+    const claimed = new Set<string>()
+    const claim = (list: string[]) => list.filter((id) => (claimed.has(id) ? false : (claimed.add(id), true)))
     const draft = emptyProposal(text(source.title, 120) || "Change these entries")
     draft.delete = claim(resolve(source.delete))
     for (const group of Array.isArray(source.group) ? source.group : []) {
@@ -131,13 +103,6 @@ export function parseAnswer(raw: string, ids: Map<string, string>): InvoiceChatA
       const description = text((change as Record<string, unknown>)?.description, 200)
       if (entryId && description && !removed.has(entryId)) draft.rename.push({ entryId, description })
     }
-    if (!proposalIsEmpty(draft)) proposal = draft
-  }
-
-  const suggestions = (Array.isArray(data.suggestions) ? data.suggestions : [])
-    .map((item) => ({ label: text((item as Record<string, unknown>)?.label, 40), prompt: text((item as Record<string, unknown>)?.prompt, 300) }))
-    .filter((item) => item.label && item.prompt)
-    .slice(0, 3)
-  const reply = typeof data.reply === "string" && data.reply.trim() ? data.reply.trim().slice(0, 4000) : proposal ? "Here's what I'd change." : "Done."
-  return { reply, proposal, suggestions }
+    return proposalIsEmpty(draft) ? null : draft
+  })
 }

@@ -23,6 +23,7 @@ import {
   EyeOff,
   FolderInput,
   Settings2,
+  Sparkles,
 } from "lucide-react"
 import { toast } from "sonner"
 import { format } from "date-fns"
@@ -74,6 +75,9 @@ import { TrackerReviewDialog } from "@/components/tracker-review-dialog"
 import { DraftReviewDialog } from "@/components/draft-review-dialog"
 import { EntryChats, type ConversationSource } from "@/components/entry-chat-audit"
 import { LiveAgentIcons } from "@/components/live-agent-icons"
+import { TrackerChat } from "@/components/tracker-chat"
+import type { ChatMessage, ProposalImpact } from "@/components/ai-chat"
+import { plainTitle } from "@/components/chat-markdown"
 import { PageHeader } from "@/components/page-header"
 import { SheetAction } from "@/components/more-sheet"
 import { RowActionsMenu } from "@/components/row-actions-menu"
@@ -89,6 +93,8 @@ import { agentPreferenceStorageKey, mobileFixtureRequested, persistIgnoredAgentR
 import { intervalIsSettled } from "@/lib/summary-jobs"
 import { splitAgentRange } from "@/lib/agent-time-intervals"
 import { PERSONAL_AGENT_PROJECT, adoptableLocalMappings, linkAgentFolders, resolveAgentMappings } from "@/lib/agent-import-projects"
+import type { ChatSuggestion, ChatTurn } from "@/lib/ai-chat"
+import { MAX_ITEMS, activeProposal, type TrackerChatItem, type TrackerProposal } from "@/lib/tracker-chat"
 import type { ActiveTimer, TimeEntry } from "@/lib/types"
 
 type AgentTimeInterval = {
@@ -147,6 +153,8 @@ type AgentImportPlan = {
   unmappedSeconds: number
   unmappedBlocks: number
 }
+/** What the chat's Apply changed, so Undo can take it back. */
+type ChatUndo = { skips: string[]; deleted: TimeEntry[]; approved: TimeEntry[] }
 type LogRow =
   | { kind: "entry"; entry: TimeEntry; date: string; sortKey: string }
   | { kind: "draft"; slice: AgentImportSlice; date: string; sortKey: string }
@@ -419,6 +427,7 @@ export default function TrackerPage() {
     updateSettings,
     syncAgentTimeTitles,
     deleteTimeEntry,
+    deleteTimeEntries,
     addTimeEntry,
     refresh,
     updateProject,
@@ -820,7 +829,8 @@ export default function TrackerPage() {
   const invoicedTimeIds = useMemo(() => invoicedSourceIds(data.invoices, "time"), [data.invoices])
   const overlapIds = new Set([...entryOverlapKeys].filter(([id, key]) => !invoicedTimeIds.has(id) && !reviewedEntryOverlaps.includes(key)).map(([id]) => id))
 
-  async function importDraftEntries(entries: Omit<TimeEntry, "id">[], generateTitles = true) {
+  /** Entries it saves are also pushed to `savedEntries`, so a caller can undo them even if a later one fails. */
+  async function importDraftEntries(entries: Omit<TimeEntry, "id">[], generateTitles = true, savedEntries: TimeEntry[] = []) {
     if (importInFlight.current) return false
     importInFlight.current = true
     setImporting(true)
@@ -853,6 +863,7 @@ export default function TrackerPage() {
           })
           if (!saved) { alreadySaved = true; continue }
           importedEntries.current.push(saved)
+          savedEntries.push(saved)
           seconds += duration
         }
       }
@@ -1222,27 +1233,205 @@ export default function TrackerPage() {
     skipDrafts([slice])
   }
 
-  function skipDrafts(slices: AgentImportSlice[]) {
-    if (!slices.length) return
-    const ranges: IgnoredAgentRange[] = slices.map((slice) => ({
-      id: `${slice.interval.project}:${slice.start}:${slice.end}`,
-      agentProject: slice.interval.project,
-      start: slice.start,
-      end: slice.end,
-    }))
+  /** Keeps these ranges out of the drafts; returns the ids that weren't skipped already. */
+  function skipAgentRanges(ranges: TimeRange[], agentProjects: string[]) {
+    const skips: IgnoredAgentRange[] = ranges.map(({ start, end }, index) => ({ id: `${agentProjects[index]}:${start}:${end}`, agentProject: agentProjects[index], start, end }))
     setIgnoredAgentRanges((current) => {
-      const added = ranges.filter((range) => !current.some((existing) => existing.id === range.id))
+      const added = skips.filter((range) => !current.some((existing) => existing.id === range.id))
       if (!added.length) return current
       const next = [...current, ...added]
       persistIgnoredAgentRanges(next)
       return next
     })
+    return skips.map((range) => range.id).filter((id) => !ignoredAgentRanges.some((existing) => existing.id === id))
+  }
+
+  function skipDrafts(slices: AgentImportSlice[]) {
+    if (!slices.length) return
+    skipAgentRanges(slices, slices.map((slice) => slice.interval.project))
     toast(slices.length === 1 ? "Skipped" : `Skipped ${slices.length} drafts`, {
       description: slices.length === 1
         ? `${format(new Date(slices[0].start), "MMM d, h:mm a")} – ${format(new Date(slices[0].end), "h:mm a")}`
         : "Restore them from Import settings.",
     })
   }
+
+  // Ask AI: a chat beside the log that drops or approves time before it's invoiced.
+  const [chatOpen, setChatOpen] = useState(false)
+  const chatOpener = useRef<HTMLElement | null>(null)
+  const [chatMessages, setChatMessages] = useState<ChatMessage<TrackerProposal>[]>([])
+  // What the chat was shown. Agent Time refreshes can re-cut drafts, so a proposal keeps the ones it was about.
+  const [chatSeen, setChatSeen] = useState<Map<string, { item: TrackerChatItem; range: string; slice?: AgentImportSlice }>>(new Map())
+  const [chatUndos, setChatUndos] = useState<Record<string, ChatUndo>>({})
+  const chatItems = useMemo(() => new Map([...chatSeen].map(([id, seen]) => [id, seen.item])), [chatSeen])
+
+  function openChat() {
+    chatOpener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+    setChatOpen(true)
+  }
+  function closeChat() {
+    setChatOpen(false)
+    window.requestAnimationFrame(() => (chatOpener.current?.isConnected ? chatOpener.current : document.querySelector<HTMLElement>('[data-testid="page-more"]'))?.focus())
+  }
+
+  function chatItem(id: string, projectId: string, time: Pick<TimeEntry, "date" | "startTime" | "endTime" | "duration" | "billable" | "billFactor">, title: string, sources: AgentTimeSourceInterval[]): Omit<TrackerChatItem, "kind"> {
+    const project = getProject(projectId)
+    const name = plainTitle(title)
+    return {
+      id,
+      title: name,
+      clientName: getClient(project?.clientId ?? "")?.name ?? "",
+      projectName: project?.name ?? "Unknown project",
+      rate: project?.rate ?? 0,
+      currency: project?.currency ?? "USD",
+      date: time.date,
+      time: time.endTime ? `${format(new Date(time.startTime), "HH:mm")}–${format(new Date(time.endTime), "HH:mm")}` : "",
+      duration: time.duration,
+      billable: time.billable,
+      billFactor: normalizeBillFactor(time.billFactor ?? 1),
+      machines: machineNames(sources),
+      chats: [...new Set(sources.map((source) => plainTitle(source.conversationTitle)).filter((chat) => chat && chat !== name))].slice(0, 2),
+    }
+  }
+
+  function chatRequest(turns: ChatTurn[]) {
+    const seen: { item: TrackerChatItem; range: string; slice?: AgentImportSlice }[] = [
+      ...agentImportPreview.slices.map((slice) => {
+        const { description, billFactor } = draftDetails.get(slice.id)!
+        const entry = draftEntry(slice)
+        return { slice, range: timeRange(slice.start, slice.end), item: { ...chatItem(slice.id, slice.projectId, { ...entry, billFactor }, description, entry.agentTimeSources ?? []), kind: "draft" as const } }
+      }),
+      ...data.timeEntries.filter((entry) => !invoicedTimeIds.has(entry.id))
+        .sort((a, b) => b.startTime.localeCompare(a.startTime))
+        .map((entry) => ({ range: entry.endTime ? timeRange(entry.startTime, entry.endTime) : "", item: { ...chatItem(entry.id, entry.projectId, entry, entry.description, sourcesForEntry(entry)), kind: "saved" as const } })),
+    ]
+    const sent = seen.slice(0, MAX_ITEMS)
+    setChatSeen((current) => new Map([...current, ...sent.map((row) => [row.item.id, row] as const)]))
+    return { url: "/api/tracker-chat", body: { today: todayEntryDate, items: sent.map((row) => row.item), omitted: seen.length - sent.length, turns } }
+  }
+
+  const pendingChatMessage = [...chatMessages].reverse().find((message) => message.role === "assistant" && (message.proposalState === "pending" || message.proposalState === "applying"))
+  const pendingChange = pendingChatMessage?.role === "assistant" ? pendingChatMessage.proposal ?? null : null
+  /** Log rows the waiting change would touch, by row id. Drafts match by time, since a refresh can give them new ids. */
+  const chatMarks = useMemo(() => {
+    const marks = new Map<string, "remove" | "approve">()
+    if (!pendingChange) return marks
+    const { remove, approve } = activeProposal(pendingChange)
+    for (const [mark, ids] of [["remove", remove], ["approve", approve]] as const) {
+      for (const id of ids) {
+        const slice = chatSeen.get(id)?.slice
+        if (!slice) marks.set(id, mark)
+        else for (const draft of agentImportPreview.slices) {
+          if (draft.projectId === slice.projectId && draft.start >= slice.start && draft.end <= slice.end) marks.set(draft.id, mark)
+        }
+      }
+    }
+    return marks
+  }, [pendingChange, chatSeen, agentImportPreview.slices])
+  const chatMarkClass = (id: string) => {
+    const mark = chatMarks.get(id)
+    if (!mark) return ""
+    return mark === "remove"
+      ? "bg-destructive/[0.07]! [&>td:first-child]:shadow-[inset_2px_0_0_var(--destructive)] [&_[data-testid=entry-chat-menu]>span:first-child]:text-muted-foreground [&_[data-testid=entry-chat-menu]>span:first-child]:line-through"
+      : "bg-success/[0.09]! [&>td:first-child]:shadow-[inset_2px_0_0_var(--success)]"
+  }
+
+  function chatImpact(proposal: TrackerProposal): ProposalImpact | null {
+    if (proposal !== pendingChange) return null
+    const { remove, approve } = activeProposal(proposal)
+    const figure = (rows: { seconds: number; amount: number; currency: string }[]) => {
+      const amounts = new Map<string, number>()
+      for (const row of rows) amounts.set(row.currency, (amounts.get(row.currency) ?? 0) + row.amount)
+      return [entryClock(rows.reduce((total, row) => total + row.seconds, 0)), ...[...amounts].filter(([, amount]) => amount > 0).map(([currency, amount]) => money(amount, currency))].join(" · ")
+    }
+    const seen = (ids: string[]) => ids.flatMap((id) => {
+      const item = chatItems.get(id)
+      return item ? [{ seconds: item.duration, amount: item.billable ? (billedSeconds(item) / 3600) * item.rate : 0, currency: item.currency }] : []
+    })
+    const left = agentImportPreview.slices.filter((slice) => !chatMarks.has(slice.id)).map((slice) => {
+      const project = getProject(slice.projectId)
+      return { seconds: slice.durationSeconds, amount: (billedSeconds({ duration: slice.durationSeconds, billFactor: draftDetails.get(slice.id)!.billFactor }) / 3600) * (project?.rate ?? 0), currency: project?.currency ?? "USD" }
+    })
+    return [
+      ...(remove.length ? [{ label: "Dropping", value: figure(seen(remove)) }] : []),
+      ...(approve.length ? [{ label: "Approving", value: figure(seen(approve)) }] : []),
+      { label: "Drafts left", value: left.length ? `${left.length} · ${figure(left)}` : "none" },
+    ]
+  }
+
+  /** Safe to run again after a failure: what's already skipped, deleted or approved is left alone. */
+  async function applyChatChange(messageId: string, proposal: TrackerProposal) {
+    if (importInFlight.current) {
+      toast.error("Drafts are still being approved. Try again in a moment.")
+      return false
+    }
+    const { remove, approve } = activeProposal(proposal)
+    const earlier = chatUndos[messageId]
+    const change: ChatUndo = { skips: [...(earlier?.skips ?? [])], deleted: [...(earlier?.deleted ?? [])], approved: [...(earlier?.approved ?? [])] }
+    try {
+      const skipped = remove.flatMap((id) => chatSeen.get(id)?.slice ?? [])
+      change.skips.push(...skipAgentRanges(skipped, skipped.map((slice) => slice.interval.project)))
+      const removed = new Set(remove)
+      const deleted = data.timeEntries.filter((entry) => removed.has(entry.id) && !invoicedTimeIds.has(entry.id))
+      if (deleted.length) {
+        await deleteTimeEntries(deleted.map((entry) => entry.id))
+        change.deleted.push(...deleted)
+        // The Agent Time behind a deleted entry would come back as a draft, so it's skipped too.
+        const behind = deleted.flatMap((entry) => {
+          const folder = Object.keys(projectMappings).find((name) => projectMappings[name] === entry.projectId)
+          return folder && entry.endTime && entry.agentTimeSources?.length ? [{ folder, start: Date.parse(entry.startTime), end: Date.parse(entry.endTime) }] : []
+        })
+        change.skips.push(...skipAgentRanges(behind, behind.map((range) => range.folder)))
+      }
+      // Drafts skipped by hand since the proposal stay skipped.
+      const approved = approve.flatMap((id) => chatSeen.get(id)?.slice ?? []).filter((slice) => !ignoredAgentRanges.some((range) =>
+        projectMappings[range.agentProject] === slice.projectId && range.start <= slice.start && range.end >= slice.end))
+      if (approved.length && !await importDraftEntries(approved.map(draftEntry), true, change.approved)) return false
+      return true
+    } catch (error) {
+      toast.error("Couldn't apply the change", { description: error instanceof Error ? error.message : undefined })
+      return false
+    } finally {
+      setChatUndos((all) => ({ ...all, [messageId]: change }))
+    }
+  }
+
+  async function undoChatChange(messageId: string) {
+    if (!chatUndos[messageId]) return
+    let change = chatUndos[messageId]
+    setChatUndos((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== messageId)))
+    try {
+      // Approved entries go back to being drafts, unless an invoice has billed them since.
+      await deleteTimeEntries(change.approved.map((entry) => entry.id).filter((id) => !invoicedTimeIds.has(id)))
+      change = { ...change, approved: [] }
+      while (change.deleted.length) {
+        const { id: _id, ...entry } = change.deleted[0]
+        void _id
+        await addTimeEntry({ ...entry, agentTimeTitleStatus: null })
+        change = { ...change, deleted: change.deleted.slice(1) }
+      }
+      const restored = new Set(change.skips)
+      setIgnoredAgentRanges((current) => {
+        const next = current.filter((range) => !restored.has(range.id))
+        persistIgnoredAgentRanges(next)
+        return next
+      })
+      setChatMessages((list) => list.map((message) => (message.id === messageId && message.role === "assistant" ? { ...message, proposalState: "undone" } : message)))
+    } catch (error) {
+      setChatUndos((all) => ({ ...all, [messageId]: change }))
+      toast.error("Couldn't undo the change", { description: error instanceof Error ? error.message : undefined })
+    }
+  }
+
+  const chatStarters = useMemo(() => {
+    const slices = agentImportPreview.slices
+    const tiny = slices.filter((slice) => slice.durationSeconds < 120).length
+    const list: ChatSuggestion[] = []
+    if (tiny) list.push({ label: tiny === 1 ? "Skip the tiny draft" : `Skip ${tiny} tiny drafts`, prompt: "Skip the drafts under 2 minutes." })
+    if (slices.length) list.push({ label: "What shouldn't I bill?", prompt: "Which drafts don't look billable, such as setup, retries or work the client didn't ask for? Propose skipping them." })
+    list.push({ label: "Where did the time go?", prompt: "Summarize the time I haven't invoiced yet by project and kind of work." })
+    return list
+  }, [agentImportPreview.slices])
 
   async function saveProjectEdit() {
     if (!projectEdit?.name.trim()) return
@@ -1270,6 +1459,9 @@ export default function TrackerPage() {
   const rowTimeClass = "text-right text-xs font-normal tabular-nums text-muted-foreground"
   const rowActionsClass = "max-lg:absolute max-lg:top-2 max-lg:right-2 max-lg:p-0 max-lg:pointer-fine:top-3.5 max-sm:right-4! max-sm:top-2.5!"
   const rowActionGroupClass = "justify-end max-lg:[&>div]:gap-0"
+  // With the chat docked, all but wide screens move the project under the title so descriptions keep their room.
+  const foldedProjectClass = "in-data-[chat-docked]:max-[1720px]:hidden!"
+  const foldedProjectLineClass = "hidden in-data-[chat-docked]:max-[1720px]:block"
   // Utilities that open dialogs: outline buttons from lg up, one labelled menu on phones and tablets.
   const reviewTools = [
     { id: "review-saved-overlaps", label: "Saved conflicts", icon: TriangleAlert, count: overlapIds.size, open: () => setReviewEntryOverlapsOpen(true) },
@@ -1282,8 +1474,13 @@ export default function TrackerPage() {
     <>
       <PageHeader
         title="Tracker"
+        actions={<Button variant="outline" size="sm" data-testid="ask-ai" aria-expanded={chatOpen} aria-controls={chatOpen ? "tracker-chat" : undefined} onClick={() => (chatOpen ? closeChat() : openChat())}>
+          <Sparkles className="size-3.5" data-icon="inline-start" />
+          Ask AI
+        </Button>}
         primary={{ label: "Add hours", icon: Plus, onClick: () => setAddHoursOpen(true), testId: "add-hours" }}
         more={<>
+          <SheetAction icon={Sparkles} label="Ask AI" testId="ask-ai-phone" onSelect={openChat} />
           {agentImportPreview.slices.length > 0 && <SheetAction icon={ListChecks} label="Review drafts" testId="review-drafts-phone" detail={agentImportPreview.slices.length} onSelect={() => setDraftsOpen(true)} />}
           {reviewTools.map((tool) => <SheetAction key={tool.id} icon={tool.icon} label={tool.label} testId={`${tool.id}-phone`} detail={tool.count > 0 ? <span className="text-destructive">{tool.count}</span> : undefined} onSelect={tool.open} />)}
         </>}
@@ -1394,7 +1591,8 @@ export default function TrackerPage() {
               data-testid="approve-all-drafts"
               className="bg-warning text-amber-950 hover:bg-warning/85 max-sm:h-11 max-sm:w-full"
               onClick={() => void approveAllDrafts()}
-              disabled={agentTimeLoading || importing}
+              disabled={agentTimeLoading || importing || chatMarks.size > 0}
+              title={chatMarks.size > 0 ? "Apply or discard the change in Ask AI first" : undefined}
             >
               <Check className="size-3.5" data-icon="inline-start" />
               Approve {agentImportPreview.slices.length} {agentImportPreview.slices.length === 1 ? "draft" : "drafts"} · <span className="tabular-nums">{formatClock(agentImportPreviewSeconds)}</span>
@@ -1433,6 +1631,11 @@ export default function TrackerPage() {
             <p className="min-w-0 flex-1"><span className="font-medium tabular-nums">{overlapIds.size} saved {overlapIds.size === 1 ? "entry overlaps" : "entries overlap"} other time.</span> <span className="text-muted-foreground max-sm:hidden">They&apos;re marked in red below.</span></p>
             <Button type="button" variant="outline" size="sm" aria-haspopup="dialog" onClick={() => setReviewEntryOverlapsOpen(true)}>Review conflicts</Button>
           </div>}
+          {pendingChange && !chatOpen && <div role="status" data-testid="chat-change-waiting" className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border bg-primary/[0.07] px-3 py-2 text-sm">
+            <Sparkles className="size-4 shrink-0 text-primary" aria-hidden="true" />
+            <p className="min-w-0 flex-1 break-words"><span className="font-medium">{pendingChange.title}</span> <span className="text-muted-foreground">is waiting to be applied.</span></p>
+            <Button type="button" variant="outline" size="sm" onClick={openChat}>Review</Button>
+          </div>}
           {logRows.length === 0 ? (
             <p className="py-8 text-center text-sm text-muted-foreground">No time entries yet</p>
           ) : (
@@ -1441,7 +1644,7 @@ export default function TrackerPage() {
             <TableHeader className="hidden lg:table-header-group">
               <TableRow>
                 <TableHead>Description</TableHead>
-                <TableHead className="w-[18%] xl:w-[20%]">Project</TableHead>
+                <TableHead className={`w-[18%] xl:w-[20%] ${foldedProjectClass}`}>Project</TableHead>
                 <TableHead className="w-36 xl:w-40">Time</TableHead>
                 <TableHead className="w-20 text-right xl:w-24">Duration</TableHead>
                 <TableHead className="w-20 text-right xl:w-24">Amount</TableHead>
@@ -1463,21 +1666,21 @@ export default function TrackerPage() {
                   const range = timeRange(slice.start, slice.end)
                   return <Fragment key={slice.id}>
                     {dayHeader}
-                    <TableRow data-testid="agent-draft-row" className="bg-warning/[0.07] hover:bg-warning/[0.12] max-lg:relative">
+                    <TableRow data-testid="agent-draft-row" data-chat-mark={chatMarks.get(slice.id)} className={`bg-warning/[0.07] hover:bg-warning/[0.12] max-lg:relative ${chatMarkClass(slice.id)}`}>
                       <TableCell className="font-medium whitespace-normal break-words max-sm:px-4 max-sm:py-2.5">
                         <div className={rowTitleClass}><EntryChats description={draftTitle} sources={slice.interval.sourceIntervals || []} start={slice.start} end={slice.end} labels={data.settings.agentTimeHostLabels || {}} chatFactors={chatFactors} onSetChatFactor={(chat, factor) => void setChatBillFactor(chat, factor)}
                           figure={<span className={rowFigureClass}><span className="text-warning-foreground">{entryClock(slice.durationSeconds)}</span>{amount ? ` · ${money(amount, project?.currency)}` : ""}{billFactor < 1 && <BilledTime block seconds={billedSeconds({ duration: slice.durationSeconds, billFactor })} factor={billFactor} />}</span>}>
                           <span className={rowMetaClass} title={project?.name}>{project?.name ?? "—"}</span>
                           <span className={rowTimeClass}>{range}</span>
                         </EntryChats></div>
-                        {draftMachines.length > 0 && <p className="mt-0.5 hidden text-xs font-normal text-muted-foreground lg:block"><MachineList names={draftMachines} /></p>}
+                        <p className="mt-0.5 hidden text-xs font-normal text-muted-foreground lg:block"><span className={foldedProjectLineClass}>{project?.name ?? "—"}</span><MachineList names={draftMachines} /></p>
                         <div className="mt-0.5 w-0 min-w-full space-y-0.5 text-xs font-normal text-muted-foreground lg:hidden max-sm:hidden">
                           <MetaLine project={project?.name} machines={draftMachines} />
                           <div className="flex flex-wrap items-center gap-x-2"><span className="tabular-nums">{range}</span>
                           <span className="ml-auto tabular-nums"><span className="text-warning-foreground">{entryClock(slice.durationSeconds)}</span>{billFactor < 1 && <BilledTime seconds={billedSeconds({ duration: slice.durationSeconds, billFactor })} factor={billFactor} />}{amount ? ` · ${money(amount, project?.currency)}` : ""}</span></div>
                         </div>
                       </TableCell>
-                      <TableCell className="hidden whitespace-normal lg:table-cell"><span className="line-clamp-2 text-xs text-muted-foreground" title={project?.name}>{project?.name ?? "—"}</span></TableCell>
+                      <TableCell className={`hidden whitespace-normal lg:table-cell ${foldedProjectClass}`}><span className="line-clamp-2 text-xs text-muted-foreground" title={project?.name}>{project?.name ?? "—"}</span></TableCell>
                       <TableCell className="hidden text-xs tabular-nums lg:table-cell">{range}</TableCell>
                       <TableCell className="hidden text-right text-xs tabular-nums text-warning-foreground lg:table-cell">{entryClock(slice.durationSeconds)}{billFactor < 1 && <BilledTime block seconds={billedSeconds({ duration: slice.durationSeconds, billFactor })} factor={billFactor} />}</TableCell>
                       <TableCell className="hidden text-right text-xs tabular-nums text-muted-foreground lg:table-cell">{amount ? money(amount, project?.currency) : "—"}</TableCell>
@@ -1500,7 +1703,7 @@ export default function TrackerPage() {
                 const overlapMarker = overlaps && <span role="img" aria-label="Overlaps other time" title="Overlaps other time. Review it in Saved conflicts." className="inline-flex shrink-0 text-destructive"><TriangleAlert className="size-3.5" aria-hidden="true" /></span>
                 return <Fragment key={entry.id}>
                   {dayHeader}
-                  <TableRow id={`time-entry-${entry.id}`} tabIndex={-1} data-highlighted={highlightedEntry === entry.id || undefined} data-overlap={overlaps || undefined} aria-label={entry.description || "Untitled time entry"} className={`max-lg:relative ${highlightedEntry === entry.id ? "bg-warning/15 outline-2 -outline-offset-2 outline-warning" : ""}`}>
+                  <TableRow id={`time-entry-${entry.id}`} tabIndex={-1} data-highlighted={highlightedEntry === entry.id || undefined} data-overlap={overlaps || undefined} aria-label={entry.description || "Untitled time entry"} className={`max-lg:relative ${highlightedEntry === entry.id ? "bg-warning/15 outline-2 -outline-offset-2 outline-warning" : ""} ${chatMarkClass(entry.id)}`} data-chat-mark={chatMarks.get(entry.id)}>
                   <TableCell className={`font-medium whitespace-normal break-words max-sm:px-4 max-sm:py-2.5 ${overlaps ? "shadow-[inset_2px_0_0_var(--destructive)]" : ""}`}>
                     <div className={rowTitleClass}><EntryChats description={entry.description} sources={entryChatSources} start={Date.parse(entry.startTime)} end={entry.endTime ? Date.parse(entry.endTime) : NaN} labels={data.settings.agentTimeHostLabels || {}} inferred={!entry.agentTimeSources?.length} chatFactors={chatFactors} onSetChatFactor={entry.agentTimeSources?.length ? (chat, factor) => void setChatBillFactor(chat, factor) : undefined}
                       figure={<span className={rowFigureClass}>{entryClock(entry.duration)}{amount ? ` · ${money(amount, project?.currency)}` : ""}{billFactor < 1 && <BilledTime block seconds={billedSeconds(entry)} factor={billFactor} />}</span>}>
@@ -1509,14 +1712,14 @@ export default function TrackerPage() {
                     </EntryChats></div>
                     {entry.agentTimeTitleStatus === "pending" && <span role="status" data-testid="entry-title-loading" className="mt-1 inline-flex items-center gap-1.5 rounded-md text-xs font-normal text-muted-foreground"><LoaderCircle className="size-3 animate-spin" aria-hidden="true" />Naming…</span>}
                     {entry.agentTimeTitleStatus === "failed" && <button type="button" className="mt-1 block cursor-pointer rounded-md text-xs font-normal text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" onClick={() => { void updateTimeEntry(entry.id, { agentTimeTitleStatus: "pending" }).catch(() => toast.error("Could not retry naming")) }}>Naming failed · Retry</button>}
-                    {entryMachines.length > 0 && <p className="mt-0.5 hidden text-xs font-normal text-muted-foreground lg:block"><MachineList names={entryMachines} /></p>}
+                    <p className="mt-0.5 hidden text-xs font-normal text-muted-foreground lg:block"><span className={foldedProjectLineClass}>{project?.name ?? "—"}</span><MachineList names={entryMachines} /></p>
                     <div className="mt-0.5 w-0 min-w-full space-y-0.5 text-xs font-normal text-muted-foreground lg:hidden max-sm:hidden">
                       <MetaLine project={project?.name} machines={entryMachines} />
                       <div className="flex flex-wrap items-center gap-x-2"><span className="inline-flex items-center gap-1"><span className="tabular-nums">{range}</span>{overlapMarker}</span>
                       <span className="ml-auto tabular-nums"><span className="text-foreground">{entryClock(entry.duration)}</span>{billFactor < 1 && <BilledTime seconds={billedSeconds(entry)} factor={billFactor} />}{amount ? ` · ${money(amount, project?.currency)}` : ""}</span></div>
                     </div>
                   </TableCell>
-                  <TableCell className="hidden whitespace-normal lg:table-cell">
+                  <TableCell className={`hidden whitespace-normal lg:table-cell ${foldedProjectClass}`}>
                     <button type="button" className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md text-left text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-default" disabled={!project} aria-label={project ? `Edit project ${project.name}` : "Unknown project"} title={project ? `Edit ${project.name}` : undefined} onClick={() => project && setProjectEdit({ id: project.id, name: project.name, rate: String(project.rate) })}>
                       <span className="line-clamp-2">{project?.name ?? "—"}</span>{project && <Pencil className="size-3 shrink-0 opacity-60" aria-hidden="true" />}
                     </button>
@@ -1539,6 +1742,21 @@ export default function TrackerPage() {
           {logRows.length > visibleRowCount && <Button type="button" variant="outline" size="sm" data-testid="show-older-entries" className="mt-3 w-full" onClick={() => setVisibleRowCount((count) => count + LOG_PAGE_SIZE)}>Show older entries ({logRows.length - visibleRowCount} more)</Button>}
         </CardContent>
       </Card>
+
+      <TrackerChat
+        open={chatOpen}
+        onClose={closeChat}
+        items={chatItems}
+        messages={chatMessages}
+        onMessages={setChatMessages}
+        starters={chatStarters}
+        request={chatRequest}
+        formatItem={(item) => ({ when: [format(parseLocalDate(item.date), "EEE, MMM d"), chatSeen.get(item.id)?.range].filter(Boolean).join(" · "), length: entryClock(item.duration) })}
+        impact={chatImpact}
+        onApply={applyChatChange}
+        onUndo={(id) => void undoChatChange(id)}
+        undoable={(id) => id in chatUndos}
+      />
 
       <TrackerReviewDialog open={reviewEntryOverlapsOpen} onOpenChange={setReviewEntryOverlapsOpen} onCloseAutoFocus={(event) => {
         if (!jumpToEntry.current) return

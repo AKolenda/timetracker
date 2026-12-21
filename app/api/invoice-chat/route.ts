@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server"
-import { generateText, textProviders } from "@/lib/ai-text"
-import { MAX_ENTRIES, MAX_TURNS, parseAnswer, type ChatEntry, type ChatRequest, type ChatStreamEvent, type InvoiceChatAnswer } from "@/lib/invoice-chat"
+import { validPick } from "@/lib/ai-models"
+import { generateText, modelCatalog, textProviders } from "@/lib/ai-text"
+import { isChatTurns } from "@/lib/ai-chat"
+import { promptTurns, streamAnswer } from "@/lib/ai-chat-stream"
+import { MAX_ENTRIES, parseAnswer, type ChatEntry, type ChatRequest, type InvoiceChatAnswer } from "@/lib/invoice-chat"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -41,9 +44,8 @@ const line = (entry: ChatEntry, id: string) => [
 function isRequest(body: unknown): body is ChatRequest {
   const value = body as ChatRequest
   return Boolean(value) && typeof value.clientName === "string" && typeof value.currency === "string" && typeof value.today === "string" &&
-    Array.isArray(value.entries) && value.entries.length <= MAX_ENTRIES && Array.isArray(value.turns) && value.turns.length > 0 &&
-    value.entries.every((entry) => entry && typeof entry.id === "string" && typeof entry.description === "string" && typeof entry.date === "string" && Array.isArray(entry.chats)) &&
-    value.turns.every((turn) => turn && (turn.role === "user" || turn.role === "assistant") && typeof turn.text === "string")
+    Array.isArray(value.entries) && value.entries.length <= MAX_ENTRIES && isChatTurns(value.turns) &&
+    value.entries.every((entry) => entry && typeof entry.id === "string" && typeof entry.description === "string" && typeof entry.date === "string" && Array.isArray(entry.chats))
 }
 
 function fixtureAnswer(entries: ChatEntry[], ids: Map<string, string>): InvoiceChatAnswer {
@@ -55,49 +57,33 @@ function fixtureAnswer(entries: ChatEntry[], ids: Map<string, string>): InvoiceC
   }), ids)
 }
 
-/** Streams NDJSON events: steps as the work runs, then the answer (or an error). */
 export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null)
   if (!isRequest(body)) return NextResponse.json({ error: "Invalid chat request." }, { status: 400 })
 
   const ids = new Map(body.entries.map((entry, index) => [`e${index + 1}`, entry.id]))
   const table = body.entries.map((entry, index) => line(entry, `e${index + 1}`)).join("\n")
-  const turns = body.turns.slice(-MAX_TURNS).map((turn) => ({ ...turn, text: turn.text.slice(0, 4000) }))
-  const latest = turns.at(-1)!
-  const history = turns.slice(0, -1).map((turn) => `${turn.role === "user" ? "Freelancer" : "You"}: ${turn.text}`).join("\n\n")
   const rates = [...new Map(body.entries.map((entry) => [entry.projectName, entry.rate])).entries()].map(([name, rate]) => `${name} at ${rate} ${body.currency}/h`).join(", ")
   const prompt = `Client: ${body.clientName}. Currency: ${body.currency}. Rates: ${rates || "none"}. Today: ${body.today}.
 
 Unbilled entries, oldest first (id | date | local time | minutes | charged | project | group | description | chats):
 ${table || "(none)"}
 
-${history ? `Conversation so far:\n${history}\n\n` : ""}Freelancer's new message: ${latest.text}`
+${promptTurns(body.turns)}`
 
   const fixture = process.env.NEXT_PUBLIC_E2E_FIXTURES === "true" && body.entries.every((entry) => entry.id.startsWith("fixture-") || entry.id.startsWith("demo-"))
   if (!fixture && textProviders().length === 0) return NextResponse.json({ error: "No AI provider is set up on this server." }, { status: 503 })
+  const picked = (body as { model?: unknown }).model
+  const pick = picked ? validPick(await modelCatalog(), picked) : null
+  if (picked && !pick) return NextResponse.json({ error: "That model isn't available any more. Pick another one." }, { status: 400 })
 
-  const encoder = new TextEncoder()
-  const stream = new ReadableStream({
-    async start(controller) {
-      const send = (event: ChatStreamEvent) => {
-        try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)) } catch { /* The browser left. */ }
-      }
-      send({ type: "step", step: { id: "read", label: `Read ${body.entries.length} ${body.entries.length === 1 ? "entry" : "entries"}`, status: "done", ms: 0 } })
-      const started = Date.now()
-      send({ type: "step", step: { id: "think", label: "Thinking", status: "running" } })
-      try {
-        const { answer, provider } = fixture
-          ? { answer: fixtureAnswer(body.entries, ids), provider: "fixture" }
-          : await generateText(SYSTEM, prompt, request.signal).then(({ text, provider }) => ({ answer: parseAnswer(text, ids), provider }))
-        send({ type: "step", step: { id: "think", label: "Thought", status: "done", ms: Date.now() - started } })
-        if (answer.proposal) send({ type: "step", step: { id: "draft", label: "Drafted a change", status: "done", ms: 0 } })
-        send({ type: "answer", answer, provider })
-      } catch (error) {
-        send({ type: "step", step: { id: "think", label: "Thinking", status: "failed", ms: Date.now() - started } })
-        if (!request.signal.aborted) send({ type: "error", message: error instanceof Error ? error.message.slice(0, 300) : "The AI didn't answer." })
-      }
-      try { controller.close() } catch { /* Already closed by the browser leaving. */ }
+  return streamAnswer({
+    signal: request.signal,
+    readLabel: `Read ${body.entries.length} ${body.entries.length === 1 ? "entry" : "entries"}`,
+    answer: async () => {
+      if (fixture) return { answer: fixtureAnswer(body.entries, ids), provider: "fixture" }
+      const { text, provider } = await generateText(SYSTEM, prompt, { signal: request.signal, pick })
+      return { answer: parseAnswer(text, ids), provider }
     },
   })
-  return new Response(stream, { headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" } })
 }
