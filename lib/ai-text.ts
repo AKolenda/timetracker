@@ -2,6 +2,7 @@ import "server-only"
 import Anthropic from "@anthropic-ai/sdk"
 import { spawn } from "node:child_process"
 import { tmpdir } from "node:os"
+import { T3Unavailable, askT3, t3Catalog, t3Configured } from "./t3-agent"
 import { EFFORTS, type AiModel, type AiModelCatalog, type AiModelProvider, type Effort, type ModelPick } from "./ai-models"
 
 export type TextProvider = "codex" | "claude" | "api"
@@ -34,10 +35,10 @@ export function isMissingCommand(error: unknown) {
 // The same machine logins Agent Time summaries use, in the same order. Override with env vars.
 const ORDER = (process.env.INVOICE_CHAT_PROVIDERS || process.env.AGENT_SUMMARY_PROVIDERS || "codex,claude")
   .split(",").map((value) => value.trim()).filter((value): value is TextProvider => value === "codex" || value === "claude" || value === "api")
-const CODEX_MODEL = process.env.INVOICE_CHAT_CODEX_MODEL || process.env.AGENT_SUMMARY_CODEX_MODEL || "gpt-5.6-terra"
+const CODEX_MODEL = process.env.INVOICE_CHAT_CODEX_MODEL || process.env.AGENT_SUMMARY_CODEX_MODEL || "gpt-6.1-terra"
 const CODEX_EFFORT = process.env.INVOICE_CHAT_CODEX_EFFORT || "medium"
-const CLAUDE_CLI_MODEL = process.env.INVOICE_CHAT_CLAUDE_MODEL || "claude-sonnet-5-5"
-const API_MODEL = process.env.INVOICE_CHAT_API_MODEL || "claude-sonnet-5-5"
+const CLAUDE_CLI_MODEL = process.env.INVOICE_CHAT_CLAUDE_MODEL || "claude-sonnet-5-6"
+const API_MODEL = process.env.INVOICE_CHAT_API_MODEL || "claude-sonnet-5-6"
 const CLAUDE_EFFORT: Effort = "medium"
 // The higher levels can think for several minutes over a long time log.
 const timeoutFor = (effort: Effort) => (effort === "xhigh" || effort === "max" ? 600_000 : 180_000)
@@ -85,14 +86,41 @@ const DEFAULTS: Record<TextProvider, Choice> = {
   api: { model: API_MODEL, effort: CLAUDE_EFFORT },
 }
 
-export const textProviders = () => ORDER.filter((provider) => !unavailable.has(provider))
+const textProviders = () => ORDER.filter((provider) => !unavailable.has(provider))
+
+/** Whether anything on this server can answer. */
+export const aiConfigured = () => t3Configured() || textProviders().length > 0
 
 /**
- * Answers with the picked model, or with the configured ones in order until one answers. A provider
+ * Asks T3 Code: the pick, or its default and then its backup. Returns null when T3 isn't set up or
+ * can't be reached, so the CLIs on this server can answer instead.
+ */
+async function viaT3(text: string, pick: ModelPick | null | undefined, signal?: AbortSignal) {
+  if (!t3Configured()) return null
+  try {
+    if (pick) return await askT3(text, pick, timeoutFor(pick.effort), signal)
+    const { fallback, backup } = await t3Catalog()
+    try {
+      return await askT3(text, fallback!, timeoutFor(fallback!.effort), signal)
+    } catch (error) {
+      if (!backup || signal?.aborted || error instanceof T3Unavailable) throw error
+      return await askT3(text, backup, timeoutFor(backup.effort), signal)
+    }
+  } catch (error) {
+    if (error instanceof T3Unavailable) return null
+    throw error
+  }
+}
+
+/**
+ * Answers with the picked model, or with the server's default. T3 Code answers when it is running;
+ * otherwise the CLIs and API key set up here do, in order. A provider
  * whose CLI or key is missing is skipped from then on. A Claude pick runs on whichever Claude login
  * this server has; it never falls back to a model the person didn't choose.
  */
-export async function generateText(system: string, prompt: string, { signal, pick }: { signal?: AbortSignal; pick?: ModelPick | null } = {}): Promise<{ text: string; provider: TextProvider }> {
+export async function generateText(system: string, prompt: string, { signal, pick }: { signal?: AbortSignal; pick?: ModelPick | null } = {}): Promise<{ text: string; provider: TextProvider | "t3" }> {
+  const answer = (await viaT3(`${system}\n\n${prompt}`, pick, signal))?.trim()
+  if (answer) return { text: answer, provider: "t3" }
   let lastError: unknown = new Error("No AI provider is set up on this server.")
   for (const provider of textProviders()) {
     if (pick && (provider === "codex") !== (pick.provider === "codex")) continue
@@ -110,9 +138,9 @@ export async function generateText(system: string, prompt: string, { signal, pic
 
 const claudeModel = (slug: string, name: string, defaultEffort: Effort = "medium"): AiModel => ({ slug, name, efforts: [...EFFORTS], defaultEffort })
 const CLAUDE_MODELS = [
+  claudeModel("claude-opus-5-6", "Claude Opus 5.6"),
+  claudeModel("claude-sonnet-5-6", "Claude Sonnet 5.6"),
   claudeModel("claude-fable-5-2", "Claude Fable 5.2"),
-  claudeModel("claude-opus-5-5", "Claude Opus 5.5"),
-  claudeModel("claude-sonnet-5-5", "Claude Sonnet 5.5"),
   claudeModel("claude-haiku-5-5", "Claude Haiku 5.5"),
 ]
 
@@ -135,6 +163,14 @@ const withDefault = (models: AiModel[], { model, effort }: Choice): AiModel[] =>
   models.some((entry) => entry.slug === model) ? models : [...models, { slug: model, name: model, efforts: [...EFFORTS], defaultEffort: effort }]
 
 async function loadCatalog(): Promise<AiModelCatalog> {
+  if (t3Configured()) {
+    try {
+      const { providers, fallback } = await t3Catalog()
+      return { providers, fallback }
+    } catch (error) {
+      if (!(error instanceof T3Unavailable)) console.error("T3 Code model list:", error)
+    }
+  }
   const listed: AiModelProvider[] = []
   let fallback: ModelPick | null = null
   for (const provider of textProviders()) {
@@ -158,8 +194,8 @@ async function loadCatalog(): Promise<AiModelCatalog> {
 
 let catalog: { at: number; value: Promise<AiModelCatalog> } | null = null
 
-/** The models this server can use, re-read every ten minutes. */
+/** The models this server can use, re-read every minute so a new sign-in or CLI update shows up. */
 export function modelCatalog() {
-  if (!catalog || Date.now() - catalog.at > 600_000) catalog = { at: Date.now(), value: loadCatalog() }
+  if (!catalog || Date.now() - catalog.at > 60_000) catalog = { at: Date.now(), value: loadCatalog() }
   return catalog.value
 }

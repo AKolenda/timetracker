@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react"
 import { createPortal } from "react-dom"
 
 import { AiChat, type ChatMessage, type ProposalImpact } from "@/components/ai-chat"
@@ -74,7 +74,7 @@ function ItemList({ label, destructive, items, keep, busy, formatItem, onKeep }:
  * is room, covers its right side when there isn't, and fills the screen on phones. It stays mounted
  * once opened, so closing it doesn't stop a reply.
  */
-export function TrackerChat({ open, onClose, items, messages, onMessages, starters, request, formatItem, impact, onApply, onUndo, undoable }: {
+export function TrackerChat({ open, onClose, items, messages, onMessages, starters, request, formatItem, impact, onApply, onUndo, undoable, history }: {
   open: boolean
   onClose: () => void
   /** Every item the chat has seen, so a proposal still reads right after the log has moved on. */
@@ -88,6 +88,7 @@ export function TrackerChat({ open, onClose, items, messages, onMessages, starte
   onApply: (messageId: string, proposal: TrackerProposal) => Promise<boolean>
   onUndo: (messageId: string) => void
   undoable: (messageId: string) => boolean
+  history: ComponentProps<typeof AiChat<TrackerProposal>>["history"]
 }) {
   const { state, isMobile } = useSidebar()
   const width = useSyncExternalStore(subscribeResize, () => window.innerWidth, () => 0)
@@ -175,6 +176,7 @@ export function TrackerChat({ open, onClose, items, messages, onMessages, starte
         onApply={onApply}
         onUndo={onUndo}
         undoable={undoable}
+        history={history}
         onClose={onClose}
         inputRef={input}
       />

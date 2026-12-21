@@ -1,8 +1,9 @@
 "use client"
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type Ref } from "react"
-import { ArrowUp, Check, ChevronRight, Loader2, Sparkles, Square, SquarePen, X } from "lucide-react"
+import { ArrowUp, Check, ChevronRight, History, Loader2, Sparkles, Square, SquarePen, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ModelPicker, useModelPick } from "@/components/model-picker"
 import { ChatMarkdown } from "@/components/chat-markdown"
 import { cn } from "@/lib/utils"
@@ -143,7 +144,7 @@ function Suggestions({ suggestions, onPrompt, disabled }: { suggestions: ChatSug
   )
 }
 
-export function AiChat<P extends { title: string }>({ label, intro, placeholder, request, messages, onMessages, starters, describe, details, outcomeNote, impact, onApply, onUndo, onReview, undoable, onClose, inputRef, className }: {
+export function AiChat<P extends { title: string }>({ label, intro, placeholder, request, messages, onMessages, starters, describe, details, outcomeNote, impact, onApply, onUndo, onReview, undoable, history, onClose, inputRef, className }: {
   /** Names the chat for screen readers, such as "Ask AI about this invoice". */
   label: string
   intro: string
@@ -165,6 +166,8 @@ export function AiChat<P extends { title: string }>({ label, intro, placeholder,
   /** Phones: shows the change on the page behind the chat. */
   onReview?: () => void
   undoable: (messageId: string) => boolean
+  /** Saved chats to go back to. With it, New chat keeps the old one. */
+  history?: { current: string; chats: { id: string; title: string; when: string }[]; onOpen: (id: string) => void; onNew: () => void }
   /** Adds a close button, for a chat that opens beside a page. */
   onClose?: () => void
   inputRef?: Ref<HTMLTextAreaElement>
@@ -267,7 +270,17 @@ export function AiChat<P extends { title: string }>({ label, intro, placeholder,
       <div className={cn("flex h-12 shrink-0 items-center gap-2 border-b px-4", onClose ? "pr-2.5" : "max-md:hidden")}>
         <Sparkles className="size-4 text-primary" aria-hidden />
         <h3 className="min-w-0 flex-1 truncate text-sm font-medium">Ask AI</h3>
-        {messages.length > 0 && <Button type="button" variant="ghost" size="icon-sm" className="pointer-coarse:size-11" aria-label="New chat" title="New chat" disabled={running} onClick={() => onMessages(() => [])}><SquarePen /></Button>}
+        {messages.length > 0 && <Button type="button" variant="ghost" size="icon-sm" className="pointer-coarse:size-11" aria-label="New chat" title="New chat" disabled={running} onClick={() => (history ? history.onNew() : onMessages(() => []))}><SquarePen /></Button>}
+        {history && history.chats.some((chat) => chat.id !== history.current) && <DropdownMenu>
+          <DropdownMenuTrigger asChild><Button type="button" variant="ghost" size="icon-sm" className="pointer-coarse:size-11" data-testid="recent-chats" aria-label="Recent chats" title="Recent chats" disabled={running}><History /></Button></DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="max-h-80 w-72 overflow-y-auto">
+            {history.chats.map((chat) => <DropdownMenuItem key={chat.id} aria-current={chat.id === history.current || undefined} className="pointer-coarse:min-h-11" onSelect={() => history.onOpen(chat.id)}>
+              <span className={cn("min-w-0 flex-1 truncate", chat.id === history.current && "font-medium")}>{chat.title}</span>
+              <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{chat.when}</span>
+              {chat.id === history.current && <Check className="size-3.5" aria-label="Open now" />}
+            </DropdownMenuItem>)}
+          </DropdownMenuContent>
+        </DropdownMenu>}
         {onClose && <Button type="button" variant="ghost" size="icon-sm" className="pointer-coarse:size-11" aria-label="Close" title="Close" onClick={onClose}><X /></Button>}
       </div>
       <div ref={scroller} className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4">

@@ -76,7 +76,8 @@ import { DraftReviewDialog } from "@/components/draft-review-dialog"
 import { EntryChats, type ConversationSource } from "@/components/entry-chat-audit"
 import { LiveAgentIcons } from "@/components/live-agent-icons"
 import { TrackerChat } from "@/components/tracker-chat"
-import type { ChatMessage, ProposalImpact } from "@/components/ai-chat"
+import type { ProposalImpact } from "@/components/ai-chat"
+import { useSavedChats } from "@/lib/use-saved-chats"
 import { plainTitle } from "@/components/chat-markdown"
 import { PageHeader } from "@/components/page-header"
 import { SheetAction } from "@/components/more-sheet"
@@ -155,6 +156,9 @@ type AgentImportPlan = {
 }
 /** What the chat's Apply changed, so Undo can take it back. */
 type ChatUndo = { skips: string[]; deleted: TimeEntry[]; approved: TimeEntry[] }
+/** A row the chat was shown, and the draft behind it. */
+type ChatRow = { item: TrackerChatItem; range: string; slice?: AgentImportSlice }
+const chatRowIds = (proposal: TrackerProposal) => [...proposal.remove, ...proposal.approve]
 type LogRow =
   | { kind: "entry"; entry: TimeEntry; date: string; sortKey: string }
   | { kind: "draft"; slice: AgentImportSlice; date: string; sortKey: string }
@@ -1259,9 +1263,10 @@ export default function TrackerPage() {
   // Ask AI: a chat beside the log that drops or approves time before it's invoiced.
   const [chatOpen, setChatOpen] = useState(false)
   const chatOpener = useRef<HTMLElement | null>(null)
-  const [chatMessages, setChatMessages] = useState<ChatMessage<TrackerProposal>[]>([])
-  // What the chat was shown. Agent Time refreshes can re-cut drafts, so a proposal keeps the ones it was about.
-  const [chatSeen, setChatSeen] = useState<Map<string, { item: TrackerChatItem; range: string; slice?: AgentImportSlice }>>(new Map())
+  // Reopens the last chat, here or after a reload; the proposals in it keep the rows they were about.
+  const [chatStorageKey] = useState(() => agentPreferenceStorageKey("timetracker-ask-ai-chats"))
+  const savedChats = useSavedChats<TrackerProposal, ChatRow>(chatStorageKey, chatRowIds)
+  const { messages: chatMessages, setMessages: setChatMessages, rows: chatSeen } = savedChats
   const [chatUndos, setChatUndos] = useState<Record<string, ChatUndo>>({})
   const chatItems = useMemo(() => new Map([...chatSeen].map(([id, seen]) => [id, seen.item])), [chatSeen])
 
@@ -1295,7 +1300,7 @@ export default function TrackerPage() {
   }
 
   function chatRequest(turns: ChatTurn[]) {
-    const seen: { item: TrackerChatItem; range: string; slice?: AgentImportSlice }[] = [
+    const seen: ChatRow[] = [
       ...agentImportPreview.slices.map((slice) => {
         const { description, billFactor } = draftDetails.get(slice.id)!
         const entry = draftEntry(slice)
@@ -1306,7 +1311,7 @@ export default function TrackerPage() {
         .map((entry) => ({ range: entry.endTime ? timeRange(entry.startTime, entry.endTime) : "", item: { ...chatItem(entry.id, entry.projectId, entry, entry.description, sourcesForEntry(entry)), kind: "saved" as const } })),
     ]
     const sent = seen.slice(0, MAX_ITEMS)
-    setChatSeen((current) => new Map([...current, ...sent.map((row) => [row.item.id, row] as const)]))
+    savedChats.addRows(sent.map((row) => [row.item.id, row]))
     return { url: "/api/tracker-chat", body: { today: todayEntryDate, items: sent.map((row) => row.item), omitted: seen.length - sent.length, turns } }
   }
 
@@ -1756,6 +1761,12 @@ export default function TrackerPage() {
         onApply={applyChatChange}
         onUndo={(id) => void undoChatChange(id)}
         undoable={(id) => id in chatUndos}
+        history={{
+          current: savedChats.chatId,
+          chats: savedChats.chats.map((chat) => ({ id: chat.id, title: chat.title, when: localDateString(new Date(chat.updatedAt), data.settings.timezone) === todayEntryDate ? format(new Date(chat.updatedAt), "h:mm a") : format(new Date(chat.updatedAt), "MMM d") })),
+          onOpen: savedChats.open,
+          onNew: savedChats.startNew,
+        }}
       />
 
       <TrackerReviewDialog open={reviewEntryOverlapsOpen} onOpenChange={setReviewEntryOverlapsOpen} onCloseAutoFocus={(event) => {
