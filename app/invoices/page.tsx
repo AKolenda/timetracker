@@ -19,7 +19,7 @@ import {
   Search,
 } from "lucide-react"
 import { toast } from "sonner"
-import { addDays, differenceInCalendarDays, format, parseISO } from "date-fns"
+import { addDays, format, parseISO } from "date-fns"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -74,6 +74,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Separator } from "@/components/ui/separator"
 import { Checkbox } from "@/components/ui/checkbox"
+import { EditInvoiceDialog, type InvoiceEdit } from "@/components/edit-invoice-dialog"
 import { InvoiceEstimateRow, InvoiceEstimatePreview } from "@/components/invoice-estimates"
 import { buildInvoiceEstimates, invoicedSourceIds, type InvoiceEstimate } from "@/lib/invoice-estimates"
 import { groupTimeLines, timeLineItem } from "@/lib/invoice-lines"
@@ -312,7 +313,7 @@ function InvoiceActionsMenu({
   onDelete: () => void
   className?: string
 }) {
-  const reissue = invoice.status === "sent"
+  const reissue = invoice.status !== "draft"
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -387,6 +388,7 @@ export default function InvoicesPage() {
     data,
     addInvoice,
     updateInvoice,
+    reviseInvoice,
     deleteInvoice,
     updateExpense,
     updateSettings,
@@ -398,7 +400,9 @@ export default function InvoicesPage() {
 
   const [createOpen, setCreateOpen] = useState(false)
   const [previewInvoice, setPreviewInvoice] = useState<Invoice | null>(null)
-  const [editInvoice, setEditInvoice] = useState<Invoice | null>(null)
+  const [editId, setEditId] = useState<string | null>(null)
+  const editInvoice = data.invoices.find((inv) => inv.id === editId) ?? null
+  const entryDates = useMemo(() => new Map(data.timeEntries.map((entry) => [entry.id, entry.date])), [data.timeEntries])
   const [sendInvoice, setSendInvoice] = useState<Invoice | null>(null)
   const [wiseId, setWiseId] = useState<string | null>(null)
   const wiseInvoice = data.invoices.find((inv) => inv.id === wiseId)
@@ -418,12 +422,6 @@ export default function InvoicesPage() {
   )
 
   const [createErrors, setCreateErrors] = useState<{ client?: string; items?: string; dueDays?: string }>({})
-
-  // Edit form state
-  const [editDueError, setEditDueError] = useState<string | null>(null)
-  const [editNotes, setEditNotes] = useState("")
-  const [editDueDays, setEditDueDays] = useState("")
-  const [editTax, setEditTax] = useState("")
 
   // Per-send email overrides
   const [sendSubject, setSendSubject] = useState("")
@@ -497,18 +495,6 @@ export default function InvoicesPage() {
     setEstimateId(null)
   }
 
-  function openEdit(invoice: Invoice) {
-    const currentDueDays = differenceInCalendarDays(
-      parseISO(invoice.dueDate),
-      parseISO(invoice.issueDate)
-    )
-    setEditInvoice(invoice)
-    setEditDueError(null)
-    setEditNotes(invoice.notes)
-    setEditDueDays(String(Math.max(0, currentDueDays)))
-    setEditTax(invoice.tax.toString())
-  }
-
   function openSend(invoice: Invoice) {
     const client = getClient(invoice.clientId)
     const email = client?.invoiceEmail || client?.email
@@ -536,7 +522,7 @@ export default function InvoicesPage() {
 
     setSendInvoice(invoice)
     setSendSubject(
-      invoice.status === "sent"
+      invoice.status !== "draft"
         ? `Reissued: ${resolvedSubject}`
         : resolvedSubject
     )
@@ -700,43 +686,23 @@ export default function InvoicesPage() {
     setCreateOpen(false)
   }
 
-  async function handleEditSave() {
-    if (!editInvoice) return
-    const parsedDueDays = Number.parseInt(editDueDays, 10)
-    if (!Number.isFinite(parsedDueDays) || parsedDueDays < 0) {
-      setEditDueError("Enter 0 or more days")
-      document.getElementById("edit-due")?.focus()
-      return
-    }
-    const parsedTax = Number.parseFloat(editTax)
-    const taxAmount = Number.isFinite(parsedTax) ? parsedTax : 0
-    const original = data.invoices.find((inv) => inv.id === editInvoice.id)
-    let fxLock: Partial<FxLock> = {}
+  async function handleEditSave(invoice: Invoice, { updates, lines }: InvoiceEdit, resend: boolean) {
     try {
-      fxLock = original ? await issueFxLock(original, editInvoice.status) : {}
+      const saved: Partial<Invoice> = {
+        ...updates,
+        ...(await issueFxLock(invoice, updates.status)),
+        ...issueGstLock(invoice, updates.status),
+      }
+      if (lines) await reviseInvoice(invoice.id, saved, lines)
+      else await updateInvoice(invoice.id, saved)
+      toast.success(lines && updates.total !== undefined ? `${invoice.invoiceNumber} is now ${formatCurrency(updates.total)}` : "Invoice updated")
+      setEditId(null)
+      if (resend) openSend({ ...invoice, ...saved })
+      return true
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Couldn't get the exchange rate")
-      return
+      toast.error("Couldn't save the invoice", { description: `${err instanceof Error ? `${err.message}. ` : ""}Check the total and save again.` })
+      return false
     }
-    const updates: Partial<Invoice> = {
-      ...fxLock,
-      ...(original ? issueGstLock(original, editInvoice.status) : {}),
-      status: editInvoice.status,
-      notes: editNotes,
-      tax: taxAmount,
-      total: editInvoice.subtotal + taxAmount,
-      dueDate: format(
-        addDays(parseISO(editInvoice.issueDate), parsedDueDays),
-        "yyyy-MM-dd"
-      ),
-    }
-    await updateInvoice(editInvoice.id, updates)
-    toast.success(
-      parsedDueDays === 0
-        ? "Invoice updated — due on receipt"
-        : "Invoice updated"
-    )
-    setEditInvoice(null)
   }
 
   async function handleSend() {
@@ -771,7 +737,7 @@ export default function InvoicesPage() {
       const gst = (body.gst ?? null) as GstLock | null
       await updateInvoice(invoice.id, { status: "sent", ...(fx ?? {}), ...(gst ?? {}) })
       toast.success(
-        `${invoice.status === "sent" ? "Invoice reissued" : "Invoice sent"} to ${email}`
+        `${invoice.status !== "draft" ? "Invoice reissued" : "Invoice sent"} to ${email}`
       )
       setSendInvoice(null)
     } catch (err) {
@@ -1066,7 +1032,7 @@ export default function InvoicesPage() {
                             sending={sendingId === inv.id}
                             onWise={() => setWiseId(inv.id)}
                             onDownload={() => handleDownload(inv)}
-                            onEdit={() => openEdit(inv)}
+                            onEdit={() => setEditId(inv.id)}
                             onSend={() => openSend(inv)}
                             onDelete={() => setDeleteTarget(inv)}
                           />
@@ -1129,7 +1095,7 @@ export default function InvoicesPage() {
                     onStatusChange={(status) => handleStatusChange(inv.id, status)}
                     onWise={() => setWiseId(inv.id)}
                     onDownload={() => handleDownload(inv)}
-                    onEdit={() => openEdit(inv)}
+                    onEdit={() => setEditId(inv.id)}
                     onSend={() => openSend(inv)}
                     onDelete={() => setDeleteTarget(inv)}
                     className="size-11 text-muted-foreground"
@@ -1397,116 +1363,7 @@ export default function InvoicesPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Edit Invoice Dialog */}
-      <Dialog
-        open={!!editInvoice}
-        onOpenChange={(open) => !open && setEditInvoice(null)}
-      >
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Edit Invoice {editInvoice?.invoiceNumber}</DialogTitle>
-          </DialogHeader>
-          {editInvoice && (
-            <div className="grid gap-4 py-4">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="grid gap-2">
-                  <Label htmlFor="edit-status">Status</Label>
-                  <Select
-                    value={editInvoice.status}
-                    onValueChange={(v) =>
-                      setEditInvoice({
-                        ...editInvoice,
-                        status: v as Invoice["status"],
-                      })
-                    }
-                  >
-                    <SelectTrigger id="edit-status" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="draft">Draft</SelectItem>
-                      <SelectItem value="sent">Sent</SelectItem>
-                      <SelectItem value="paid">Paid</SelectItem>
-                      <SelectItem value="overdue">Overdue</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="edit-due">Due in (days from issue)</Label>
-                  <Input
-                    id="edit-due"
-                    type="number"
-                    min="0"
-                    value={editDueDays}
-                    onChange={(e) => {
-                      setEditDueDays(e.target.value)
-                      setEditDueError(null)
-                    }}
-                    placeholder="30"
-                    aria-invalid={!!editDueError || undefined}
-                    aria-describedby={editDueError ? "edit-due-error edit-due-hint" : "edit-due-hint"}
-                  />
-                  <FieldError id="edit-due-error" message={editDueError ?? undefined} />
-                  <p id="edit-due-hint" className="text-xs text-muted-foreground">
-                    {editDueDays === "0"
-                      ? "Due on receipt"
-                      : "Use 0 for due on receipt"}
-                  </p>
-                </div>
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="edit-tax">Tax Amount</Label>
-                <Input
-                  id="edit-tax"
-                  type="number"
-                  min="0"
-                  step="0.01"
-                  value={editTax}
-                  onChange={(e) => setEditTax(e.target.value)}
-                />
-              </div>
-              <div className="rounded-md bg-muted/50 p-3 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Subtotal</span>
-                  <span className="tabular-nums">
-                    {formatCurrency(editInvoice.subtotal)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Tax</span>
-                  <span className="tabular-nums">
-                    {formatCurrency(parseFloat(editTax) || 0)}
-                  </span>
-                </div>
-                <Separator className="my-1" />
-                <div className="flex justify-between font-semibold">
-                  <span>Total</span>
-                  <span className="tabular-nums">
-                    {formatCurrency(
-                      editInvoice.subtotal + (parseFloat(editTax) || 0)
-                    )}
-                  </span>
-                </div>
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="edit-notes">Notes</Label>
-                <Textarea
-                  id="edit-notes"
-                  value={editNotes}
-                  onChange={(e) => setEditNotes(e.target.value)}
-                  rows={3}
-                />
-              </div>
-            </div>
-          )}
-          <DialogFooter>
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
-            <Button onClick={handleEditSave}>Save Changes</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <EditInvoiceDialog invoice={editInvoice} entryDates={entryDates} onClose={() => setEditId(null)} onSave={handleEditSave} />
 
       {/* Send / Reissue Invoice Dialog */}
       <Dialog
@@ -1516,7 +1373,7 @@ export default function InvoicesPage() {
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>
-              {sendInvoice?.status === "sent" ? "Reissue" : "Send"} Invoice{" "}
+              {sendInvoice?.status !== "draft" ? "Reissue" : "Send"} Invoice{" "}
               {sendInvoice?.invoiceNumber}
             </DialogTitle>
           </DialogHeader>
@@ -1581,7 +1438,7 @@ export default function InvoicesPage() {
               ) : (
                 <Send className="size-4" data-icon="inline-start" />
               )}
-              {sendInvoice?.status === "sent"
+              {sendInvoice?.status !== "draft"
                 ? "Reissue Invoice"
                 : "Send Invoice"}
             </Button>

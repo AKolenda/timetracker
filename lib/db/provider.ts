@@ -1,3 +1,4 @@
+import type { InvoiceLineChanges } from "../invoice-lines"
 import type {
   ActiveTimer,
   Client,
@@ -55,5 +56,7 @@ export interface DataProvider {
     lineItems: Omit<InvoiceLineItem, "id" | "invoiceId">[]
   ): Promise<Invoice>
   updateInvoice(id: string, updates: Partial<Invoice>): Promise<void>
+  /** Removes, merges and discounts an invoice's lines; returns the lines it has then. */
+  reviseInvoiceLines(invoice: Invoice, changes: InvoiceLineChanges): Promise<InvoiceLineItem[]>
   deleteInvoice(id: string): Promise<void>
 }

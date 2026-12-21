@@ -18,7 +18,8 @@ export function demoFixture(): AppData {
     const status = i === 0 ? "draft" : i === 1 ? "sent" : i === 2 ? "overdue" : "paid"
     const total = i === 0 ? 9000 : i === 1 ? 250 : i === 2 ? 100 : i === 3 ? 1500 : 100
     // The sent invoice carries the AUD rate locked when it was issued; the draft still uses today's.
-    const lineItems = i < 2 ? [{ id: `demo-line-${i}`, invoiceId: `demo-invoice-${i}`, description: "Customer Portal: Improve search keyboard navigation", quantity: total / 100, unitPrice: 100, amount: total, type: "time" as const, sourceId: null }] : []
+    const line = (id: string, description: string, amount: number) => ({ id, invoiceId: `demo-invoice-${i}`, description: `Customer Portal: ${description}`, quantity: amount / 100, unitPrice: 100, amount, type: "time" as const, sourceId: null })
+    const lineItems = i === 0 ? [line("demo-line-0", "Improve search keyboard navigation", total)] : i === 1 ? [line("demo-line-1", "Improve search keyboard navigation", 150), line("demo-line-1b", "Refine the results preview", 100)] : []
     // The overdue invoice has already had one payment reminder.
     const reminded = i === 2 ? { lastReminderAt: new Date(+now - 3 * 86_400_000).toISOString(), reminderCount: 1 } : {}
     const fx = i === 1 ? { fxCurrency: "AUD", fxRate: 1.4269, fxRateDate: date(Math.min(today, i + 1)), gstNumber: "123456789 RT0001", gstZeroRated: true } : {}
