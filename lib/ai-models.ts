@@ -6,7 +6,7 @@ export type Effort = (typeof EFFORTS)[number]
 export const EFFORT_LABEL: Record<Effort, string> = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" }
 
 export type ModelPick = { provider: ModelProviderId; model: string; effort: Effort }
-export type AiModel = { slug: string; name: string; efforts: Effort[]; defaultEffort: Effort }
+export type AiModel = { slug: string; name: string; efforts: Effort[]; defaultEffort: Effort; /** Superseded; kept out of the way in the picker. */ legacy?: boolean }
 export type AiModelProvider = { id: ModelProviderId; name: string; models: AiModel[] }
 export type AiModelCatalog = {
   providers: AiModelProvider[]

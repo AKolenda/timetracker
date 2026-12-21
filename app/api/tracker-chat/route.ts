@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { isChatTurns } from "@/lib/ai-chat"
 import { promptTurns, streamAnswer } from "@/lib/ai-chat-stream"
 import { validPick } from "@/lib/ai-models"
-import { generateText, modelCatalog, textProviders } from "@/lib/ai-text"
+import { aiConfigured, generateText, modelCatalog } from "@/lib/ai-text"
 import { MAX_ITEMS, parseTrackerAnswer, shortIds, type TrackerChatAnswer, type TrackerChatItem, type TrackerChatRequest } from "@/lib/tracker-chat"
 
 export const runtime = "nodejs"
@@ -115,7 +115,7 @@ ${omitted ? `\n${omitted} more rows didn't fit and aren't listed or counted abov
 ${promptTurns(body.turns)}`
 
   const fixture = process.env.NEXT_PUBLIC_E2E_FIXTURES === "true" && body.items.every((item) => item.id.startsWith("fixture-") || item.id.startsWith("demo-"))
-  if (!fixture && textProviders().length === 0) return NextResponse.json({ error: "No AI provider is set up on this server." }, { status: 503 })
+  if (!fixture && !aiConfigured()) return NextResponse.json({ error: "No AI provider is set up on this server." }, { status: 503 })
   const picked = (body as { model?: unknown }).model
   const pick = picked ? validPick(await modelCatalog(), picked) : null
   if (picked && !pick) return NextResponse.json({ error: "That model isn't available any more. Pick another one." }, { status: 400 })
