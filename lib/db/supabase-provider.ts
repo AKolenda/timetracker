@@ -15,6 +15,7 @@ import { parseAgentTimeHosts, parseAgentTimeHostLabels } from "../agent-time-hos
 import { normalizeBillFactor } from "../billing"
 import { parseWeekendSendRule } from "../invoice-schedule"
 import { parseSecondaryRemittance } from "../invoice-currency"
+import { lineChangeRows, type InvoiceLineChanges } from "../invoice-lines"
 import { normalizeGstNumber } from "../invoice-gst"
 import { reminderDays } from "../payment-reminders"
 
@@ -628,6 +629,7 @@ export class SupabaseProvider implements DataProvider {
     if (updates.status !== undefined) row.status = updates.status
     if (updates.notes !== undefined) row.notes = updates.notes
     if (updates.dueDate !== undefined) row.due_date = updates.dueDate
+    if (updates.subtotal !== undefined) row.subtotal = updates.subtotal
     if (updates.tax !== undefined) row.tax = updates.tax
     if (updates.total !== undefined) row.total = updates.total
     if (updates.fxCurrency !== undefined) row.fx_currency = updates.fxCurrency
@@ -637,6 +639,37 @@ export class SupabaseProvider implements DataProvider {
     if (updates.gstZeroRated !== undefined) row.gst_zero_rated = updates.gstZeroRated
     const { error } = await this.db.from("invoices").update(row).eq("id", id)
     if (error) throw error
+  }
+
+  async reviseInvoiceLines(invoice: Invoice, changes: InvoiceLineChanges): Promise<InvoiceLineItem[]> {
+    const { removed, added } = lineChangeRows(invoice.lineItems, changes)
+    let inserted: InvoiceLineItem[] = []
+    if (added.length) {
+      const { data, error } = await this.db
+        .from("invoice_line_items")
+        .insert(added.map((line) => ({
+          invoice_id: invoice.id,
+          description: line.description,
+          quantity: line.quantity,
+          unit_price: line.unitPrice,
+          amount: line.amount,
+          type: line.type,
+          source_id: line.sourceId,
+          source_ids: line.sourceIds ?? null,
+        })))
+        .select()
+      if (error) throw error
+      inserted = (data ?? []).map(rowToLineItem)
+    }
+    if (removed.size) {
+      const { error } = await this.db.from("invoice_line_items").delete().eq("invoice_id", invoice.id).in("id", [...removed])
+      if (error) {
+        // Take the new lines back out, or the same work would be on the invoice twice.
+        if (inserted.length) await this.db.from("invoice_line_items").delete().in("id", inserted.map((line) => line.id))
+        throw error
+      }
+    }
+    return [...invoice.lineItems.filter((line) => !removed.has(line.id)), ...inserted]
   }
 
   async deleteInvoice(id: string): Promise<void> {

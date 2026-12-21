@@ -24,6 +24,7 @@ import { AppLoading } from "@/components/app-loading"
 import { defaultSettings } from "./types"
 import { getDataProvider } from "./db"
 import { localDateString } from "./datetime"
+import { lineChangeRows, type InvoiceLineChanges } from "./invoice-lines"
 
 const TIMER_KEY = "timetracker-active-timer"
 
@@ -89,6 +90,8 @@ interface StoreContext {
     lineItems: Omit<InvoiceLineItem, "id" | "invoiceId">[]
   ) => Promise<Invoice>
   updateInvoice: (id: string, updates: Partial<Invoice>) => Promise<void>
+  /** Changes what an unpaid invoice bills, saved with its new totals. */
+  reviseInvoice: (id: string, updates: Partial<Invoice>, changes: InvoiceLineChanges) => Promise<Invoice>
   deleteInvoice: (id: string) => Promise<void>
 
   startTimer: (timer: ActiveTimer) => void
@@ -425,8 +428,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const updateInvoice = useCallback(
     async (id: string, updates: Partial<Invoice>) => {
-      const db = getDataProvider()
-      await db.updateInvoice(id, updates)
+      if (!mobileTestFixtureRequested()) await getDataProvider().updateInvoice(id, updates)
       setData((d) => ({
         ...d,
         invoices: d.invoices.map((inv) =>
@@ -436,6 +438,35 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     },
     []
   )
+
+  const reviseInvoice = useCallback(async (id: string, updates: Partial<Invoice>, changes: InvoiceLineChanges) => {
+    const invoice = data.invoices.find((item) => item.id === id)
+    if (!invoice) throw new Error("This invoice no longer exists.")
+    const taken = new Set(changes.removeIds)
+    const fixture = mobileTestFixtureRequested()
+    try {
+      let lineItems: InvoiceLineItem[]
+      if (fixture) {
+        const { removed, added } = lineChangeRows(invoice.lineItems, changes)
+        lineItems = [...invoice.lineItems.filter((line) => !removed.has(line.id)), ...added.map((line) => ({ ...line, id: `demo-line-${crypto.randomUUID()}`, invoiceId: id }))]
+      } else lineItems = await getDataProvider().reviseInvoiceLines(invoice, changes)
+      if (!fixture) await getDataProvider().updateInvoice(id, updates)
+      const revised: Invoice = { ...invoice, ...updates, lineItems }
+      // An expense taken off can be billed again; time is unbilled as soon as no invoice names it.
+      const expenseIds = new Set(invoice.lineItems.flatMap((line) => (taken.has(line.id) && line.type === "expense" && line.sourceId ? [line.sourceId] : [])))
+      if (!fixture) for (const expenseId of expenseIds) await getDataProvider().updateExpense(expenseId, { invoiced: false })
+      setData((d) => ({
+        ...d,
+        invoices: d.invoices.map((item) => (item.id === id ? revised : item)),
+        expenses: d.expenses.map((expense) => (expenseIds.has(expense.id) ? { ...expense, invoiced: false } : expense)),
+      }))
+      return revised
+    } catch (error) {
+      // Some of it may have been saved, so show what the database has now.
+      await loadAll()
+      throw error
+    }
+  }, [data.invoices, loadAll])
 
   const deleteInvoice = useCallback(async (id: string) => {
     const db = getDataProvider()
@@ -603,6 +634,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         updateSettings: updateSettingsFn,
         addInvoice,
         updateInvoice,
+        reviseInvoice,
         deleteInvoice,
         startTimer,
         stopTimer,

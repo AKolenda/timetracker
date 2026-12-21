@@ -10,6 +10,7 @@ import {
   type PrimaryRemittance,
   type SecondaryTotal,
 } from "./invoice-currency.ts"
+import { isDiscountLine } from "./invoice-lines.ts"
 import { gstNumberLine, gstTaxLabel, type InvoiceGst } from "./invoice-gst.ts"
 
 /** Everything an invoice prints, whatever it is drawn with. */
@@ -28,6 +29,7 @@ export interface InvoiceDocumentInput {
     unitPrice: number
     amount: number
     type?: "time" | "expense"
+    sourceId?: string | null
   }>
   business: { name: string; email?: string; phone?: string; address?: string }
   client: { name: string; email?: string; address?: string }
@@ -69,6 +71,9 @@ function quantity(value: number): string {
   return String(Math.round(Number(value) * 100) / 100)
 }
 
+const isDiscount = (item: InvoiceDocumentInput["lineItems"][number]) =>
+  isDiscountLine({ type: item.type ?? "time", sourceId: item.sourceId ?? null, amount: Number(item.amount) })
+
 export function buildInvoiceDocument(input: InvoiceDocumentInput): InvoiceDocument {
   const { secondary } = input
   const money = (amount: number) =>
@@ -102,7 +107,8 @@ export function buildInvoiceDocument(input: InvoiceDocumentInput): InvoiceDocume
         dueOnReceipt ? "Due on receipt" : `Due ${formatInvoiceDate(input.dueDate)}`,
       ],
     },
-    items: input.lineItems.map((item) => ({
+    // The database returns lines in no set order, so a discount is moved below what it is taken off.
+    items: [...input.lineItems].sort((a, b) => Number(isDiscount(a)) - Number(isDiscount(b))).map((item) => ({
       description: item.description,
       detail:
         item.type === "expense" && Number(item.quantity) === 1
