@@ -82,7 +82,7 @@ export function TrackerChat({ open, onClose, items, messages, onMessages, starte
   messages: ChatMessage<TrackerProposal>[]
   onMessages: (update: (messages: ChatMessage<TrackerProposal>[]) => ChatMessage<TrackerProposal>[]) => void
   starters: ChatSuggestion[]
-  request: (turns: ChatTurn[]) => { url: string; body: unknown }
+  request: (turns: ChatTurn[]) => { url: string; body: object }
   formatItem: (item: TrackerChatItem) => { when: string; length: string }
   impact: (proposal: TrackerProposal) => ProposalImpact | null
   onApply: (messageId: string, proposal: TrackerProposal) => Promise<boolean>
@@ -139,7 +139,7 @@ export function TrackerChat({ open, onClose, items, messages, onMessages, starte
       role={covering ? "dialog" : undefined}
       aria-modal={covering || undefined}
       aria-label="Ask AI"
-      onKeyDown={(event) => { if (event.key === "Escape") onClose() }}
+      onKeyDown={(event) => { if (event.key === "Escape" && !event.defaultPrevented) onClose() }}
       style={{ width: isMobile ? "100%" : PANEL_WIDTH }}
       className={cn("fixed top-0 right-0 z-30 flex h-dvh flex-col bg-background text-foreground outline-none duration-200 animate-in slide-in-from-right-10 fade-in-0 motion-reduce:animate-none [&[hidden]]:hidden", !isMobile && "border-l", open && !docked && !isMobile && "shadow-xl")}
     >

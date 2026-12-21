@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode, type Ref } from "react"
 import { ArrowUp, Check, ChevronRight, Loader2, Sparkles, Square, SquarePen, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { ModelPicker, useModelPick } from "@/components/model-picker"
 import { ChatMarkdown } from "@/components/chat-markdown"
 import { cn } from "@/lib/utils"
 import type { ChatStep, ChatStreamEvent, ChatSuggestion, ChatTurn } from "@/lib/ai-chat"
@@ -148,7 +149,7 @@ export function AiChat<P extends { title: string }>({ label, intro, placeholder,
   intro: string
   placeholder: string
   /** The API call for a conversation, built when it is sent so it carries the page's latest data. */
-  request: (turns: ChatTurn[]) => { url: string; body: unknown }
+  request: (turns: ChatTurn[]) => { url: string; body: object }
   messages: ChatMessage<P>[]
   onMessages: (update: (messages: ChatMessage<P>[]) => ChatMessage<P>[]) => void
   starters: ChatSuggestion[]
@@ -170,6 +171,7 @@ export function AiChat<P extends { title: string }>({ label, intro, placeholder,
   className?: string
 }) {
   const [draft, setDraft] = useState("")
+  const { sendPick, ...models } = useModelPick()
   const [now, setNow] = useState(() => Date.now())
   const abort = useRef<AbortController | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -204,7 +206,7 @@ export function AiChat<P extends { title: string }>({ label, intro, placeholder,
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, model: sendPick }),
         signal: controller.signal,
       })
       if (!response.ok || !response.body) {
@@ -319,7 +321,8 @@ export function AiChat<P extends { title: string }>({ label, intro, placeholder,
             placeholder={placeholder}
             className="block max-h-40 min-h-10 w-full resize-none bg-transparent px-1 text-[13px] leading-5 outline-none placeholder:text-muted-foreground max-sm:text-base"
           />
-          <div className="mt-1 flex items-center justify-end gap-1">
+          <div className="mt-1 flex items-center justify-between gap-1">
+            <ModelPicker {...models} />
             {running
               ? <Button type="button" size="icon-sm" variant="secondary" className="pointer-coarse:size-11" aria-label="Stop" title="Stop" onClick={() => abort.current?.abort()}><Square className="fill-current" /></Button>
               : <Button type="submit" size="icon-sm" className="pointer-coarse:size-11" aria-label="Send" title="Send" disabled={!draft.trim()}><ArrowUp /></Button>}

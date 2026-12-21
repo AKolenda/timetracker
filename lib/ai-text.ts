@@ -2,6 +2,7 @@ import "server-only"
 import Anthropic from "@anthropic-ai/sdk"
 import { spawn } from "node:child_process"
 import { tmpdir } from "node:os"
+import { EFFORTS, type AiModel, type AiModelCatalog, type AiModelProvider, type Effort, type ModelPick } from "./ai-models"
 
 export type TextProvider = "codex" | "claude" | "api"
 
@@ -37,44 +38,66 @@ const CODEX_MODEL = process.env.INVOICE_CHAT_CODEX_MODEL || process.env.AGENT_SU
 const CODEX_EFFORT = process.env.INVOICE_CHAT_CODEX_EFFORT || "medium"
 const CLAUDE_CLI_MODEL = process.env.INVOICE_CHAT_CLAUDE_MODEL || "claude-sonnet-5-5"
 const API_MODEL = process.env.INVOICE_CHAT_API_MODEL || "claude-sonnet-5-5"
-const TIMEOUT_MS = 180_000
+const CLAUDE_EFFORT: Effort = "medium"
+// The higher levels can think for several minutes over a long time log.
+const timeoutFor = (effort: Effort) => (effort === "xhigh" || effort === "max" ? 600_000 : 180_000)
 
 const unavailable = new Set<TextProvider>()
 
-async function viaCodex(system: string, prompt: string, signal?: AbortSignal) {
+type Choice = { model: string; effort: Effort }
+
+async function viaCodex(system: string, prompt: string, { model, effort }: Choice, signal?: AbortSignal) {
   const { stdout } = await run("codex", [
-    "exec", "--model", CODEX_MODEL, "-c", `model_reasoning_effort=${JSON.stringify(CODEX_EFFORT)}`,
+    "exec", "--model", model, "-c", `model_reasoning_effort=${JSON.stringify(effort)}`,
     "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-rules", "--color", "never", "-o", "-",
     `${system}\n\n${prompt}`,
-  ], TIMEOUT_MS, signal)
+  ], timeoutFor(effort), signal)
   return stdout
 }
 
-async function viaClaude(system: string, prompt: string, signal?: AbortSignal) {
+async function viaClaude(system: string, prompt: string, { model, effort }: Choice, signal?: AbortSignal) {
   const { stdout } = await run("claude", [
     // No tools: the chat only reads what it is given and answers in JSON.
-    "-p", "--model", CLAUDE_CLI_MODEL, "--output-format", "text", "--no-session-persistence", "--tools", "",
+    "-p", "--model", model, "--effort", effort, "--output-format", "text", "--no-session-persistence", "--tools", "",
     "--append-system-prompt", system, prompt,
-  ], TIMEOUT_MS, signal)
+  ], timeoutFor(effort), signal)
   return stdout
 }
 
-async function viaApi(system: string, prompt: string, signal?: AbortSignal) {
-  if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) throw Object.assign(new Error("No Anthropic credentials"), { code: "ENOENT" })
-  const response = await new Anthropic().messages.create({ model: API_MODEL, max_tokens: 8000, system, messages: [{ role: "user", content: prompt }] }, { signal })
+const hasApiKey = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN)
+
+async function viaApi(system: string, prompt: string, { model, effort }: Choice, signal?: AbortSignal) {
+  if (!hasApiKey()) throw Object.assign(new Error("No Anthropic credentials"), { code: "ENOENT" })
+  // Streamed so a long think doesn't hit the request timeout; thinking counts toward max_tokens.
+  const response = await new Anthropic().messages
+    .stream({ model, max_tokens: 64_000, output_config: { effort }, system, messages: [{ role: "user", content: prompt }] }, { signal })
+    .finalMessage()
+  if (response.stop_reason === "refusal") throw new Error("The model declined to answer. Try another model.")
   return response.content.find((block) => block.type === "text")?.text ?? ""
 }
 
 const providers = { codex: viaCodex, claude: viaClaude, api: viaApi }
 
+const codexEffort = EFFORTS.find((effort) => effort === CODEX_EFFORT) ?? "medium"
+const DEFAULTS: Record<TextProvider, Choice> = {
+  codex: { model: CODEX_MODEL, effort: codexEffort },
+  claude: { model: CLAUDE_CLI_MODEL, effort: CLAUDE_EFFORT },
+  api: { model: API_MODEL, effort: CLAUDE_EFFORT },
+}
+
 export const textProviders = () => ORDER.filter((provider) => !unavailable.has(provider))
 
-/** The first provider that answers wins; a provider whose CLI or key is missing is skipped from then on. */
-export async function generateText(system: string, prompt: string, signal?: AbortSignal): Promise<{ text: string; provider: TextProvider }> {
+/**
+ * Answers with the picked model, or with the configured ones in order until one answers. A provider
+ * whose CLI or key is missing is skipped from then on. A Claude pick runs on whichever Claude login
+ * this server has; it never falls back to a model the person didn't choose.
+ */
+export async function generateText(system: string, prompt: string, { signal, pick }: { signal?: AbortSignal; pick?: ModelPick | null } = {}): Promise<{ text: string; provider: TextProvider }> {
   let lastError: unknown = new Error("No AI provider is set up on this server.")
   for (const provider of textProviders()) {
+    if (pick && (provider === "codex") !== (pick.provider === "codex")) continue
     try {
-      const text = (await providers[provider](system, prompt, signal)).trim()
+      const text = (await providers[provider](system, prompt, pick ?? DEFAULTS[provider], signal)).trim()
       if (text) return { text, provider }
     } catch (error) {
       if (signal?.aborted) throw error
@@ -83,4 +106,60 @@ export async function generateText(system: string, prompt: string, signal?: Abor
     }
   }
   throw lastError
+}
+
+const claudeModel = (slug: string, name: string, defaultEffort: Effort = "medium"): AiModel => ({ slug, name, efforts: [...EFFORTS], defaultEffort })
+const CLAUDE_MODELS = [
+  claudeModel("claude-fable-5-2", "Claude Fable 5.2"),
+  claudeModel("claude-opus-5-5", "Claude Opus 5.5"),
+  claudeModel("claude-sonnet-5-5", "Claude Sonnet 5.5"),
+  claudeModel("claude-haiku-5-5", "Claude Haiku 5.5"),
+]
+
+/** Codex names its own models and the thinking levels each takes, so new ones show up after a CLI update. */
+async function codexModels(): Promise<AiModel[]> {
+  const { stdout } = await run("codex", ["debug", "models"], 15_000)
+  const { models } = JSON.parse(stdout) as { models: { slug: string; display_name?: string; visibility?: string; priority?: number; default_reasoning_level?: string; supported_reasoning_levels?: { effort: string }[] }[] }
+  return models
+    .filter((model) => model.visibility === "list" || model.slug === CODEX_MODEL)
+    .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
+    .flatMap((model): AiModel[] => {
+      const efforts = EFFORTS.filter((effort) => model.supported_reasoning_levels?.some((level) => level.effort === effort))
+      if (!efforts.length) return []
+      return [{ slug: model.slug, name: (model.display_name || model.slug).replace(/^(GPT-[\d.]+)-/, "$1 "), efforts, defaultEffort: efforts.find((effort) => effort === model.default_reasoning_level) ?? efforts[0] }]
+    })
+}
+
+/** Keeps a configured model pickable even when the provider's list leaves it out. */
+const withDefault = (models: AiModel[], { model, effort }: Choice): AiModel[] =>
+  models.some((entry) => entry.slug === model) ? models : [...models, { slug: model, name: model, efforts: [...EFFORTS], defaultEffort: effort }]
+
+async function loadCatalog(): Promise<AiModelCatalog> {
+  const listed: AiModelProvider[] = []
+  let fallback: ModelPick | null = null
+  for (const provider of textProviders()) {
+    const id = provider === "codex" ? "codex" : "claude"
+    if (listed.some((entry) => entry.id === id)) continue
+    let models = CLAUDE_MODELS
+    try {
+      if (provider === "codex") models = await codexModels()
+      else if (provider === "claude") await run("claude", ["--version"], 15_000)
+      else if (!hasApiKey()) continue
+    } catch (error) {
+      if (isMissingCommand(error)) continue
+      // An older CLI that can't list its models still answers with the configured one.
+      if (provider === "codex") models = []
+    }
+    listed.push({ id, name: id === "codex" ? "Codex" : "Claude", models: withDefault(models, DEFAULTS[provider]) })
+    fallback ??= { provider: id, ...DEFAULTS[provider] }
+  }
+  return { providers: listed, fallback }
+}
+
+let catalog: { at: number; value: Promise<AiModelCatalog> } | null = null
+
+/** The models this server can use, re-read every ten minutes. */
+export function modelCatalog() {
+  if (!catalog || Date.now() - catalog.at > 600_000) catalog = { at: Date.now(), value: loadCatalog() }
+  return catalog.value
 }

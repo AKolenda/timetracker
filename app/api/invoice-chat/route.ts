@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
-import { generateText, textProviders } from "@/lib/ai-text"
+import { validPick } from "@/lib/ai-models"
+import { generateText, modelCatalog, textProviders } from "@/lib/ai-text"
 import { isChatTurns } from "@/lib/ai-chat"
 import { promptTurns, streamAnswer } from "@/lib/ai-chat-stream"
 import { MAX_ENTRIES, parseAnswer, type ChatEntry, type ChatRequest, type InvoiceChatAnswer } from "@/lib/invoice-chat"
@@ -72,13 +73,16 @@ ${promptTurns(body.turns)}`
 
   const fixture = process.env.NEXT_PUBLIC_E2E_FIXTURES === "true" && body.entries.every((entry) => entry.id.startsWith("fixture-") || entry.id.startsWith("demo-"))
   if (!fixture && textProviders().length === 0) return NextResponse.json({ error: "No AI provider is set up on this server." }, { status: 503 })
+  const picked = (body as { model?: unknown }).model
+  const pick = picked ? validPick(await modelCatalog(), picked) : null
+  if (picked && !pick) return NextResponse.json({ error: "That model isn't available any more. Pick another one." }, { status: 400 })
 
   return streamAnswer({
     signal: request.signal,
     readLabel: `Read ${body.entries.length} ${body.entries.length === 1 ? "entry" : "entries"}`,
     answer: async () => {
       if (fixture) return { answer: fixtureAnswer(body.entries, ids), provider: "fixture" }
-      const { text, provider } = await generateText(SYSTEM, prompt, request.signal)
+      const { text, provider } = await generateText(SYSTEM, prompt, { signal: request.signal, pick })
       return { answer: parseAnswer(text, ids), provider }
     },
   })

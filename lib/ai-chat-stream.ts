@@ -19,6 +19,8 @@ export function streamAnswer<P>({ readLabel, answer, signal }: { readLabel: stri
       }
       send({ type: "step", step: { id: "read", label: readLabel, status: "done", ms: 0 } })
       const started = Date.now()
+      // Blank lines keep proxies from closing the connection while a model thinks; the browser skips them.
+      const heartbeat = setInterval(() => { try { controller.enqueue(encoder.encode("\n")) } catch { /* The browser left. */ } }, 15_000)
       send({ type: "step", step: { id: "think", label: "Thinking", status: "running" } })
       try {
         const result = await answer()
@@ -29,6 +31,7 @@ export function streamAnswer<P>({ readLabel, answer, signal }: { readLabel: stri
         send({ type: "step", step: { id: "think", label: "Thinking", status: "failed", ms: Date.now() - started } })
         if (!signal.aborted) send({ type: "error", message: error instanceof Error ? error.message.slice(0, 300) : "The AI didn't answer." })
       }
+      clearInterval(heartbeat)
       try { controller.close() } catch { /* Already closed by the browser leaving. */ }
     },
   })
