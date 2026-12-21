@@ -7,16 +7,19 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { TableRow, TableCell } from "@/components/ui/table"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { InvoiceChat, type ChatMessage, type ProposalImpact } from "@/components/invoice-chat"
+import { AiChat, type ChatMessage as AiChatMessage, type ProposalImpact } from "@/components/ai-chat"
 import { useMoney } from "@/lib/display-currency"
 import { formatCurrency } from "@/lib/format"
 import { buildInvoiceEstimates, type EstimateLine, type InvoiceEstimate } from "@/lib/invoice-estimates"
 import { lineDates } from "@/lib/invoice-lines"
-import { applyProposal, emptyProposal, type ChatEntry, type ChatSuggestion, type InvoiceProposal } from "@/lib/invoice-chat"
+import type { ChatSuggestion } from "@/lib/ai-chat"
+import { applyProposal, describeProposal, emptyProposal, type ChatEntry, type InvoiceProposal } from "@/lib/invoice-chat"
 import { skipEntryAgentTime, unskipAgentRanges } from "@/lib/agent-skips"
 import { useStore } from "@/lib/store"
 import { cn } from "@/lib/utils"
 import type { Expense, TimeEntry } from "@/lib/types"
+
+type ChatMessage = AiChatMessage<InvoiceProposal>
 
 const hoursLabel = (hours: number) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(hours)
 // A quiet warning tint with a thin accent edge, so previews stand apart in the desktop table.
@@ -207,7 +210,10 @@ export function InvoiceEstimatePreview({ selected, onClose, onCreateInvoice }: {
   const impacts = useMemo(() => new Map(messages.flatMap((message) => {
     if (!estimate || message.role !== "assistant" || !message.proposal || message.proposalState === "applied") return []
     const next = estimateAfter(message.proposal)
-    return next ? [[message.proposal, { linesBefore: estimate.lines.length, linesAfter: next.lines.length, totalBefore: formatCurrency(estimate.subtotal, estimate.currency), totalAfter: formatCurrency(next.subtotal, estimate.currency) }] as const] : []
+    return next ? [[message.proposal, [
+      { label: "Lines", value: `${estimate.lines.length} → ${next.lines.length}` },
+      { label: "Total", value: estimate.subtotal === next.subtotal ? `${formatCurrency(next.subtotal, estimate.currency)}, unchanged` : `${formatCurrency(estimate.subtotal, estimate.currency)} → ${formatCurrency(next.subtotal, estimate.currency)}` },
+    ]] as const] : []
   })), [messages, data, estimate]) // eslint-disable-line react-hooks/exhaustive-deps
   const impact = (proposal: InvoiceProposal): ProposalImpact | null => impacts.get(proposal) ?? null
 
@@ -317,11 +323,13 @@ export function InvoiceEstimatePreview({ selected, onClose, onCreateInvoice }: {
               </div>
             </div>
           </section>
-          <InvoiceChat
+          <AiChat<InvoiceProposal>
+            label="Ask AI about this invoice"
+            intro="Ask to combine, rename, discount or delete these entries. You review every change before it's applied."
+            placeholder="e.g. one line per day, and drop anything under 2 minutes"
             className={cn("md:border-l", tab !== "chat" && "max-md:hidden")}
-            clientName={estimate.clientName}
-            currency={estimate.currency}
-            entries={entries}
+            request={(turns) => ({ url: "/api/invoice-chat", body: { clientName: estimate.clientName, currency: estimate.currency, today: new Date().toLocaleDateString("en-CA"), entries, turns } })}
+            describe={describeProposal}
             messages={messages}
             onMessages={setMessages}
             starters={openers}
