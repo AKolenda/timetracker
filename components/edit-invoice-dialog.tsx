@@ -17,7 +17,7 @@ import { formatCurrency } from "@/lib/format"
 import { INVOICE_CURRENCY, formatWithCode, secondaryTotal } from "@/lib/invoice-currency"
 import { cents, isDiscountLine, lineProject, mergeLines, spreadOverLines, type InvoiceLineChanges } from "@/lib/invoice-lines"
 import type { Invoice, InvoiceLineItem } from "@/lib/types"
-import { cn } from "@/lib/utils"
+import { cn, newId } from "@/lib/utils"
 
 /** What the dialog saves. `lines` is set only when the amounts changed. */
 export type InvoiceEdit = {
@@ -107,7 +107,7 @@ function EditForm({ invoice, entryDates, onClose, onSave }: { invoice: Invoice; 
         const key = `${lineProject(line)}|${line.unitPrice}`
         alike.set(key, [...(alike.get(key) ?? []), line])
       }
-      return [...alike.values()].filter((members) => members.length > 1).map((members) => ({ key: crypto.randomUUID(), label, ids: members.map((line) => line.id) }))
+      return [...alike.values()].filter((members) => members.length > 1).map((members) => ({ key: newId(), label, ids: members.map((line) => line.id) }))
     })
     if (!next.length) toast.error("These lines can't be grouped", { description: "Only time in the same project and at the same rate fits on one line." })
     setGroups((current) => [...current, ...next])

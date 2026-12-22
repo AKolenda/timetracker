@@ -83,6 +83,7 @@ import { PageHeader } from "@/components/page-header"
 import { SheetAction } from "@/components/more-sheet"
 import { RowActionsMenu } from "@/components/row-actions-menu"
 import { useStore } from "@/lib/store"
+import { newId } from "@/lib/utils"
 import { useMoney } from "@/lib/display-currency"
 import { formatClock, formatDuration, formatHours, formatTimeRange as timeRange } from "@/lib/format"
 import { localDateString, parseLocalDate } from "@/lib/datetime"
@@ -1006,7 +1007,7 @@ export default function TrackerPage() {
       return
     }
     startTimer({
-      id: crypto.randomUUID(),
+      id: newId(),
       projectId: timerProject,
       description: timerDesc,
       startTime: new Date().toISOString(),
@@ -1049,7 +1050,7 @@ export default function TrackerPage() {
       return
     }
     startTimer({
-      id: crypto.randomUUID(),
+      id: newId(),
       projectId: entry.projectId,
       description: entry.description,
       startTime: new Date().toISOString(),
