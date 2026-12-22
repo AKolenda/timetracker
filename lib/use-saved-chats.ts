@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react"
 import type { ChatMessage } from "@/components/ai-chat"
+import { newId } from "./utils"
 
 /**
  * An AI chat that outlives the page: it reopens where it was left, and earlier chats stay in a
@@ -52,7 +53,7 @@ export function useSavedChats<P, Row>(key: string, rowIds: (proposal: P) => stri
   const [saved] = useState(() => read<P, Row>(key))
   const [chats, setChats] = useState(saved.chats)
   const last = saved.chats.find((chat) => chat.id === saved.current)
-  const [id, setId] = useState<string>(() => last?.id ?? crypto.randomUUID())
+  const [id, setId] = useState<string>(() => last?.id ?? newId())
   const [messages, setMessages] = useState<ChatMessage<P>[]>(() => settle(last?.messages ?? []))
   const [rows, setRows] = useState<Map<string, Row>>(() => new Map(last?.rows ?? []))
 
@@ -76,7 +77,7 @@ export function useSavedChats<P, Row>(key: string, rowIds: (proposal: P) => stri
     addRows: (added: [string, Row][]) => setRows((current) => new Map([...current, ...added])),
     chats: chats.map((chat): ChatSummary => ({ id: chat.id, title: titleOf(chat.messages), updatedAt: chat.updatedAt })),
     startNew: () => {
-      setId(crypto.randomUUID())
+      setId(newId())
       setMessages([])
       setRows(new Map())
     },

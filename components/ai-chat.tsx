@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { ModelPicker, useModelPick } from "@/components/model-picker"
 import { ChatMarkdown } from "@/components/chat-markdown"
-import { cn } from "@/lib/utils"
+import { cn, newId } from "@/lib/utils"
 import type { ChatStep, ChatStreamEvent, ChatSuggestion, ChatTurn } from "@/lib/ai-chat"
 
 /**
@@ -35,8 +35,6 @@ type Reply<P> = Extract<ChatMessage<P>, { role: "assistant" }>
 
 /** Figures on a change card, such as "Total $400 → $200". */
 export type ProposalImpact = readonly { label: string; value: string }[]
-
-const newId = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Math.random()))
 
 const STATE_LABEL: Partial<Record<ProposalState, [string, string]>> = {
   applied: ["Applied", "text-success-foreground"],

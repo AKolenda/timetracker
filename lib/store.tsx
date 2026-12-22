@@ -24,6 +24,7 @@ import { AppLoading } from "@/components/app-loading"
 import { defaultSettings } from "./types"
 import { getDataProvider } from "./db"
 import { localDateString } from "./datetime"
+import { newId } from "./utils"
 import { lineChangeRows, type InvoiceLineChanges } from "./invoice-lines"
 
 const TIMER_KEY = "timetracker-active-timer"
@@ -303,7 +304,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const addTimeEntry = useCallback(
     async (entry: Omit<TimeEntry, "id">) => {
       if (mobileTestFixtureRequested()) {
-        const newEntry: TimeEntry = { ...entry, id: `fixture-entry-${crypto.randomUUID()}` }
+        const newEntry: TimeEntry = { ...entry, id: `fixture-entry-${newId()}` }
         setData((d) => ({
           ...d,
           timeEntries: [newEntry, ...d.timeEntries],
@@ -448,7 +449,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       let lineItems: InvoiceLineItem[]
       if (fixture) {
         const { removed, added } = lineChangeRows(invoice.lineItems, changes)
-        lineItems = [...invoice.lineItems.filter((line) => !removed.has(line.id)), ...added.map((line) => ({ ...line, id: `demo-line-${crypto.randomUUID()}`, invoiceId: id }))]
+        lineItems = [...invoice.lineItems.filter((line) => !removed.has(line.id)), ...added.map((line) => ({ ...line, id: `demo-line-${newId()}`, invoiceId: id }))]
       } else lineItems = await getDataProvider().reviseInvoiceLines(invoice, changes)
       if (!fixture) await getDataProvider().updateInvoice(id, updates)
       const revised: Invoice = { ...invoice, ...updates, lineItems }
