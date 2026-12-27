@@ -21,6 +21,8 @@ export interface Client {
   /** The most one invoice may come to, in `invoiceCapCurrency`; null for no limit. */
   invoiceCap?: number | null
   invoiceCapCurrency?: string | null
+  /** Unbilled time from before this is never picked for a limited invoice; null picks from all of it. */
+  invoiceCapFrom?: string | null
   /** Shorter time lines are joined until they reach this many hours; null leaves them as they are. */
   invoiceMinLineHours?: number | null
   createdAt: string

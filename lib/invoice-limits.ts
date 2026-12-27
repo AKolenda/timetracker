@@ -15,6 +15,10 @@ export function invoiceCap(client: Pick<Client, "invoiceCap" | "invoiceCapCurren
   return amount > 0 ? { amount, currency: client?.invoiceCapCurrency || INVOICE_CURRENCY } : null
 }
 
+/** Whether a limited invoice may pick this entry by itself: only work done since the limit's starting point. */
+export const afterCapStart = (startTime: string, from: string | null | undefined) =>
+  !from || new Date(startTime).getTime() > new Date(from).getTime()
+
 /** Named on a joined line before the rest are counted. */
 const MAX_NAMED = 3
 

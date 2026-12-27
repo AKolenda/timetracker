@@ -268,6 +268,10 @@ export default function ClientsPage() {
       ...(cap !== (editing?.invoiceCap ?? null) || capUnit !== (editing?.invoiceCapCurrency ?? null)
         ? { invoiceCap: cap, invoiceCapCurrency: capUnit }
         : {}),
+      // Turning a limit on starts from the last invoice, so time left off earlier ones isn't billed now.
+      ...(editing && cap && !editing.invoiceCap
+        ? { invoiceCapFrom: editing.lastInvoiceSent }
+        : {}),
       ...(minLineHours !== (editing?.invoiceMinLineHours ?? null)
         ? { invoiceMinLineHours: minLineHours }
         : {}),
@@ -910,8 +914,9 @@ export default function ClientsPage() {
               </div>
               <p className="text-xs text-muted-foreground">
                 The oldest work is billed first, and anything over the limit waits
-                for the next invoice. Shorter entries are joined into one line;
-                their hours stay the same.
+                for the next invoice. Time left off invoices sent before you set
+                a limit stays off. Shorter entries are joined into one line; their
+                hours stay the same.
               </p>
             </fieldset>
             <div className="flex items-start gap-3 rounded-md border p-3">

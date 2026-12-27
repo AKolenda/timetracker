@@ -37,6 +37,7 @@ export function rowToClient(row: Record<string, unknown>): Client {
     gstZeroRated: (row.gst_zero_rated as boolean) ?? false,
     invoiceCap: row.invoice_cap == null ? null : Number(row.invoice_cap),
     invoiceCapCurrency: (row.invoice_cap_currency as string | null) ?? null,
+    invoiceCapFrom: (row.invoice_cap_from as string | null) ?? null,
     invoiceMinLineHours: row.invoice_min_line_hours == null ? null : Number(row.invoice_min_line_hours),
     createdAt: row.created_at as string,
   }
@@ -266,6 +267,8 @@ export class SupabaseProvider implements DataProvider {
     if (updates.invoiceCap !== undefined) row.invoice_cap = updates.invoiceCap
     if (updates.invoiceCapCurrency !== undefined)
       row.invoice_cap_currency = updates.invoiceCapCurrency
+    if (updates.invoiceCapFrom !== undefined)
+      row.invoice_cap_from = updates.invoiceCapFrom
     if (updates.invoiceMinLineHours !== undefined)
       row.invoice_min_line_hours = updates.invoiceMinLineHours
     const { error } = await this.db.from("clients").update(row).eq("id", id)
