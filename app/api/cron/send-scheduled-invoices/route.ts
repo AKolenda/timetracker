@@ -2,7 +2,7 @@ import { NextResponse } from "next/server"
 import { Resend } from "resend"
 import { supabase } from "@/lib/supabase"
 import { timeLineItem } from "@/lib/invoice-lines"
-import { entryLabels, fitToCap, invoiceCap, invoiceTimeLines, shortTimeLines, withLabels } from "@/lib/invoice-limits"
+import { afterCapStart, entryLabels, fitToCap, invoiceCap, invoiceTimeLines, shortTimeLines, withLabels } from "@/lib/invoice-limits"
 import { groupLines } from "@/lib/group-lines"
 import {
   buildEmailHtml,
@@ -223,7 +223,7 @@ export async function POST(request: Request) {
     }> = []
 
     let due = timeEntries
-      .filter((e) => (cap ? !billed.has(e.id as string) : !sinceMs || new Date(e.start_time as string).getTime() > sinceMs))
+      .filter((e) => (cap ? !billed.has(e.id as string) && afterCapStart(e.start_time as string, client.invoice_cap_from as string | null) : !sinceMs || new Date(e.start_time as string).getTime() > sinceMs))
       .filter((e) => projectMap.has(e.project_id as string))
       .map((e) => ({ id: e.id as string, projectId: e.project_id as string, description: (e.description as string) || "", date: e.date as string, startTime: e.start_time as string, duration: Number(e.duration), billFactor: e.bill_factor == null ? 1 : Number(e.bill_factor), invoiceLine: (e.invoice_line as string | null) ?? null }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime))

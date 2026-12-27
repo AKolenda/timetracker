@@ -208,3 +208,6 @@ alter table public.clients add column if not exists invoice_cap numeric(12,2) ch
 alter table public.clients add column if not exists invoice_cap_currency text;
 alter table public.clients add column if not exists invoice_min_line_hours numeric(5,2)
   check (invoice_min_line_hours is null or invoice_min_line_hours > 0);
+
+-- 022: A limit only carries over work done after this time.
+alter table public.clients add column if not exists invoice_cap_from timestamptz;

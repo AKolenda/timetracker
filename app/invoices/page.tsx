@@ -79,7 +79,7 @@ import { EditInvoiceDialog, type InvoiceEdit } from "@/components/edit-invoice-d
 import { InvoiceEstimateRow, InvoiceEstimatePreview } from "@/components/invoice-estimates"
 import { buildInvoiceEstimates, invoicedSourceIds, type InvoiceEstimate } from "@/lib/invoice-estimates"
 import { timeLineItem } from "@/lib/invoice-lines"
-import { entryLabels, fitToCap, invoiceCap, invoiceTimeLines, shortTimeLines, withLabels, type InvoiceCap } from "@/lib/invoice-limits"
+import { afterCapStart, entryLabels, fitToCap, invoiceCap, invoiceTimeLines, shortTimeLines, withLabels, type InvoiceCap } from "@/lib/invoice-limits"
 import { billedSeconds } from "@/lib/billing"
 import { PageHeader } from "@/components/page-header"
 import { HeaderSearch } from "@/components/header-search"
@@ -306,7 +306,7 @@ function CapNote({ cap, total, waiting, tooBig, onFit }: { cap: InvoiceCap; tota
         </p>
         {total !== null && (waiting > 0 || tooBig > 0) && (
           <p className="text-xs text-muted-foreground">
-            {waiting > 0 && `${waiting} unticked ${waiting === 1 ? "item stays" : "items stay"} unbilled for the next invoice. `}
+            {waiting > 0 && `${waiting} unticked ${waiting === 1 ? "item stays" : "items stay"} unbilled. `}
             {tooBig > 0 && `${tooBig} ${tooBig === 1 ? "item is" : "items are"} over the limit alone and must be ticked by hand.`}
           </p>
         )}
@@ -535,9 +535,10 @@ export default function InvoicesPage() {
   const capRate = cap?.currency === INVOICE_CURRENCY ? 1 : quotedCapRate
   const taxPercent = parseFloat(taxRate) || 0
   const capAmount = cap?.amount
+  const capFrom = createClient?.invoiceCapFrom
   const capFit = useMemo(
-    () => (capAmount && capRate ? fitToCap(unbilledEntries, unbilledExpenses, { cap: capAmount, rate: capRate, taxPercent, minHours: minLineHours }) : null),
-    [capAmount, capRate, unbilledEntries, unbilledExpenses, taxPercent, minLineHours]
+    () => (capAmount && capRate ? fitToCap(unbilledEntries.filter((entry) => afterCapStart(entry.startTime, capFrom)), unbilledExpenses, { cap: capAmount, rate: capRate, taxPercent, minHours: minLineHours }) : null),
+    [capAmount, capRate, capFrom, unbilledEntries, unbilledExpenses, taxPercent, minLineHours]
   )
   const fitted = autoFit && !!cap
   const selectedEntries = useMemo(
