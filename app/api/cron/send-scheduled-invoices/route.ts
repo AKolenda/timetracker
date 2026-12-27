@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server"
 import { Resend } from "resend"
 import { supabase } from "@/lib/supabase"
-import { groupTimeLines, timeLineItem } from "@/lib/invoice-lines"
+import { timeLineItem } from "@/lib/invoice-lines"
+import { entryLabels, fitToCap, invoiceCap, invoiceTimeLines, shortTimeLines, withLabels } from "@/lib/invoice-limits"
+import { groupLines } from "@/lib/group-lines"
 import {
   buildEmailHtml,
   buildEmailText,
@@ -28,6 +30,20 @@ import {
 import { sendPaymentReminders } from "@/lib/send-payment-reminders"
 
 const ONE_DAY = 86_400_000
+const SCHEDULED_NOTE = "Scheduled invoice — generated automatically"
+
+/** Every row of a query; the database hands back at most 1,000 at a time. */
+async function allRows(
+  page: (from: number, to: number) => PromiseLike<{ data: Record<string, unknown>[] | null; error: { message: string } | null }>
+): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = []
+  for (;;) {
+    const { data, error } = await page(rows.length, rows.length + 999)
+    if (error) throw new Error(error.message)
+    if (!data?.length) return rows
+    rows.push(...data)
+  }
+}
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10)
@@ -137,11 +153,54 @@ export async function POST(request: Request) {
       ])
     )
 
-    const { data: timeEntries } = await supabase
-      .from("time_entries")
-      .select("*")
-      .in("project_id", projectIds)
-      .eq("billable", true)
+    const cap = invoiceCap({
+      invoiceCap: client.invoice_cap == null ? null : Number(client.invoice_cap),
+      invoiceCapCurrency: client.invoice_cap_currency,
+    })
+    const minLineHours = client.invoice_min_line_hours == null ? null : Number(client.invoice_min_line_hours)
+
+    let timeEntries: Record<string, unknown>[]
+    // With a limit, older work can still be waiting, so what is billed goes by what no invoice names yet.
+    const billed = new Set<string>()
+    try {
+      if (cap) {
+        const { data: waiting, error } = await supabase
+          .from("invoices")
+          .select("invoice_number")
+          .eq("client_id", client.id)
+          .eq("status", "draft")
+          .eq("notes", SCHEDULED_NOTE)
+          .limit(1)
+        if (error) throw new Error(error.message)
+        if (waiting?.length) {
+          results.push({
+            clientId: client.id,
+            clientName: client.name,
+            status: "skipped",
+            reason: `Draft ${waiting[0].invoice_number} hasn't been sent yet`,
+          })
+          continue
+        }
+        const lines = await allRows((from, to) =>
+          supabase.from("invoice_line_items").select("id, source_id, source_ids").eq("type", "time").order("id").range(from, to)
+        )
+        for (const line of lines) {
+          if (line.source_id) billed.add(line.source_id as string)
+          for (const id of (line.source_ids as string[] | null) ?? []) billed.add(id)
+        }
+      }
+      timeEntries = await allRows((from, to) =>
+        supabase.from("time_entries").select("*").in("project_id", projectIds).eq("billable", true).order("id").range(from, to)
+      )
+    } catch (err) {
+      results.push({
+        clientId: client.id,
+        clientName: client.name,
+        status: "error",
+        reason: err instanceof Error ? err.message : "Couldn't read unbilled time",
+      })
+      continue
+    }
 
     const { data: expenses } = await supabase
       .from("expenses")
@@ -163,28 +222,93 @@ export async function POST(request: Request) {
       source_ids?: string[] | null
     }> = []
 
-    const due = (timeEntries ?? [])
-      .filter((e) => !sinceMs || new Date(e.start_time as string).getTime() > sinceMs)
+    let due = timeEntries
+      .filter((e) => (cap ? !billed.has(e.id as string) : !sinceMs || new Date(e.start_time as string).getTime() > sinceMs))
       .filter((e) => projectMap.has(e.project_id as string))
       .map((e) => ({ id: e.id as string, projectId: e.project_id as string, description: (e.description as string) || "", date: e.date as string, startTime: e.start_time as string, duration: Number(e.duration), billFactor: e.bill_factor == null ? 1 : Number(e.bill_factor), invoiceLine: (e.invoice_line as string | null) ?? null }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime))
+    let dueExpenses = (expenses ?? [])
+      .filter((ex) => projectMap.has(ex.project_id as string))
+      .map((ex) => ({ id: ex.id as string, projectId: ex.project_id as string, description: ex.description as string, date: ex.date as string, amount: Number(ex.amount) }))
+
+    // Fetch the rate before creating anything, so a failed lookup leaves no stray draft.
+    const secondaryCurrency = secondaryCurrencyFor(
+      client.show_secondary_currency,
+      secondaryAccount
+    )
+    let fxLock: FxLock | null = null
+    let later = 0
+    const looking = cap && cap.currency !== INVOICE_CURRENCY ? cap.currency : secondaryCurrency
+    try {
+      const anything = due.length + dueExpenses.length > 0
+      if (anything && secondaryCurrency && client.invoice_schedule_auto_send && !dryRun) {
+        fxLock = toFxLock(
+          secondaryCurrency,
+          await fetchExchangeRate(INVOICE_CURRENCY, secondaryCurrency)
+        )
+      }
+      if (anything && cap) {
+        const rate =
+          cap.currency === INVOICE_CURRENCY
+            ? 1
+            : fxLock?.fxCurrency === cap.currency
+              ? fxLock.fxRate
+              : (await fetchExchangeRate(INVOICE_CURRENCY, cap.currency)).rate
+        const fit = fitToCap(
+          due.map((entry) => ({ ...entry, rate: projectMap.get(entry.projectId)!.rate })),
+          dueExpenses,
+          { cap: cap.amount, rate, minHours: minLineHours }
+        )
+        if (!fit.entries.length && !fit.expenses.length && fit.tooBig) {
+          results.push({
+            clientId: client.id,
+            clientName: client.name,
+            status: "error",
+            reason: `Each unbilled item is over the ${cap.currency} ${cap.amount} limit`,
+          })
+          continue
+        }
+        due = fit.entries
+        dueExpenses = fit.expenses
+        later = fit.later.count + fit.tooBig
+      }
+    } catch {
+      results.push({
+        clientId: client.id,
+        clientName: client.name,
+        status: "error",
+        reason: rateErrorMessage(looking ?? INVOICE_CURRENCY),
+      })
+      continue
+    }
+
+    // The AI sorts short entries into named lines; without it they are joined in date order below.
+    if (minLineHours && !dryRun) {
+      const short = shortTimeLines(due, minLineHours, (id) => projectMap.get(id)!.name)
+      if (short.length > 1) {
+        try {
+          due = withLabels(due, entryLabels(due, await groupLines(short, { minHours: minLineHours })))
+        } catch (err) {
+          console.error(`Grouping invoice lines for ${client.name}:`, err instanceof Error ? err.message : err)
+        }
+      }
+    }
+
     // Entries that share an invoice line label bill as one line, as in the app.
-    for (const line of groupTimeLines(due)) {
+    for (const line of invoiceTimeLines(due, minLineHours)) {
       const proj = projectMap.get(line.entries[0].projectId)!
       const item = timeLineItem(line, proj.name, proj.rate)
       items.push({ description: item.description, quantity: item.quantity, unit_price: item.unitPrice, amount: item.amount, type: "time", source_id: item.sourceId!, source_ids: item.sourceIds ?? null })
     }
 
-    for (const ex of expenses ?? []) {
-      const proj = projectMap.get(ex.project_id as string)
-      if (!proj) continue
+    for (const ex of dueExpenses) {
       items.push({
-        description: `${proj.name}: ${ex.description}`,
+        description: `${projectMap.get(ex.projectId)!.name}: ${ex.description}`,
         quantity: 1,
-        unit_price: Number(ex.amount),
-        amount: Number(ex.amount),
+        unit_price: ex.amount,
+        amount: ex.amount,
         type: "expense",
-        source_id: ex.id as string,
+        source_id: ex.id,
       })
     }
 
@@ -209,36 +333,13 @@ export async function POST(request: Request) {
         : 30
     const dueDate = addDaysIso(issueDate, dueDays)
 
-    // Fetch the rate before creating anything, so a failed lookup leaves no stray draft.
-    const secondaryCurrency = secondaryCurrencyFor(
-      client.show_secondary_currency,
-      secondaryAccount
-    )
-    let fxLock: FxLock | null = null
-    if (secondaryCurrency && client.invoice_schedule_auto_send && !dryRun) {
-      try {
-        fxLock = toFxLock(
-          secondaryCurrency,
-          await fetchExchangeRate(INVOICE_CURRENCY, secondaryCurrency)
-        )
-      } catch {
-        results.push({
-          clientId: client.id,
-          clientName: client.name,
-          status: "error",
-          reason: rateErrorMessage(secondaryCurrency),
-        })
-        continue
-      }
-    }
-
     if (dryRun) {
       results.push({
         clientId: client.id,
         clientName: client.name,
         status: "skipped",
         invoiceNumber,
-        reason: `dry-run: ${items.length} items, ${subtotal.toFixed(2)}`,
+        reason: `dry-run: ${items.length} items, ${subtotal.toFixed(2)}${later ? `, ${later} waiting for the next invoice` : ""}`,
       })
       continue
     }
@@ -254,7 +355,7 @@ export async function POST(request: Request) {
         subtotal: parseFloat(subtotal.toFixed(2)),
         tax: 0,
         total: parseFloat(total.toFixed(2)),
-        notes: "Scheduled invoice — generated automatically",
+        notes: SCHEDULED_NOTE,
       })
       .select()
       .single()
@@ -305,7 +406,7 @@ export async function POST(request: Request) {
       subtotal,
       tax: 0,
       total,
-      notes: "Scheduled invoice — generated automatically",
+      notes: SCHEDULED_NOTE,
       lineItems: items.map((i) => ({
         description: i.description,
         quantity: i.quantity,

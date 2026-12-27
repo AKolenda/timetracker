@@ -29,6 +29,13 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -76,7 +83,13 @@ const emptyForm = {
   invoiceScheduleAutoSend: true,
   showSecondaryCurrency: false,
   gstZeroRated: false,
+  invoiceCap: "",
+  invoiceCapCurrency: "",
+  invoiceMinLineHours: "",
 }
+
+/** A positive number typed into a field, or null when it is empty or not one. */
+const positive = (text: string) => (Number(text) > 0 ? Number(text) : null)
 
 export default function ClientsPage() {
   const { money } = useMoney()
@@ -96,6 +109,9 @@ export default function ClientsPage() {
   const [form, setForm] = useState(emptyForm)
   const [nameError, setNameError] = useState<string | null>(null)
   const secondaryCurrency = data.settings.secondaryRemittance?.currency || null
+  const capCurrencies = [...new Set([INVOICE_CURRENCY, secondaryCurrency, editing?.invoiceCapCurrency])].filter((code): code is string => !!code)
+  // Someone paying in a second currency usually thinks of their limit in it.
+  const capCurrency = form.invoiceCapCurrency || (form.showSecondaryCurrency && secondaryCurrency) || INVOICE_CURRENCY
 
   const [selectedClientId, setSelectedClientId] = useState<string | null>(null)
   // Phones show a client's billing in a bottom sheet instead of the second pane.
@@ -212,6 +228,9 @@ export default function ClientsPage() {
       invoiceScheduleAutoSend: client.invoiceScheduleAutoSend ?? true,
       showSecondaryCurrency: client.showSecondaryCurrency ?? false,
       gstZeroRated: client.gstZeroRated ?? false,
+      invoiceCap: client.invoiceCap?.toString() ?? "",
+      invoiceCapCurrency: client.invoiceCapCurrency ?? "",
+      invoiceMinLineHours: client.invoiceMinLineHours?.toString() ?? "",
     })
     setNameError(null)
     setDialogOpen(true)
@@ -223,6 +242,9 @@ export default function ClientsPage() {
       document.getElementById("name")?.focus()
       return
     }
+    const cap = positive(form.invoiceCap)
+    const capUnit = cap ? capCurrency : null
+    const minLineHours = positive(form.invoiceMinLineHours)
     const payload = {
       name: form.name.trim(),
       email: form.email,
@@ -236,7 +258,6 @@ export default function ClientsPage() {
       invoiceScheduleAnchor: form.invoiceScheduleAnchor || null,
       invoiceScheduleEnabled: form.invoiceScheduleEnabled,
       invoiceScheduleAutoSend: form.invoiceScheduleAutoSend,
-      lastInvoiceSent: null as string | null,
       // Sent only when it changes, so saving other client fields never depends on it.
       ...(form.showSecondaryCurrency !== (editing?.showSecondaryCurrency ?? false)
         ? { showSecondaryCurrency: form.showSecondaryCurrency }
@@ -244,12 +265,18 @@ export default function ClientsPage() {
       ...(form.gstZeroRated !== (editing?.gstZeroRated ?? false)
         ? { gstZeroRated: form.gstZeroRated }
         : {}),
+      ...(cap !== (editing?.invoiceCap ?? null) || capUnit !== (editing?.invoiceCapCurrency ?? null)
+        ? { invoiceCap: cap, invoiceCapCurrency: capUnit }
+        : {}),
+      ...(minLineHours !== (editing?.invoiceMinLineHours ?? null)
+        ? { invoiceMinLineHours: minLineHours }
+        : {}),
     }
     if (editing) {
       await updateClient(editing.id, payload)
       toast.success("Client updated")
     } else {
-      await addClient(payload)
+      await addClient({ ...payload, lastInvoiceSent: null })
       toast.success("Client created")
     }
     setDialogOpen(false)
@@ -829,6 +856,64 @@ export default function ClientsPage() {
                 </p>
               </div>
             </div>
+            <fieldset className="grid gap-3 rounded-md border p-3">
+              <legend className="sr-only">Invoice limits</legend>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="grid content-start gap-1.5">
+                  <Label htmlFor="invoice-cap" className="text-xs">
+                    Most per invoice
+                  </Label>
+                  <div className="flex min-w-0 gap-1.5">
+                    <Input
+                      id="invoice-cap"
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      step="any"
+                      className="min-w-0"
+                      value={form.invoiceCap}
+                      onChange={(e) => setForm({ ...form, invoiceCap: e.target.value })}
+                      placeholder="No limit"
+                    />
+                    <Select
+                      value={capCurrency}
+                      onValueChange={(v) => setForm({ ...form, invoiceCapCurrency: v })}
+                    >
+                      <SelectTrigger aria-label="Limit currency" className="shrink-0">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {capCurrencies.map((code) => (
+                          <SelectItem key={code} value={code}>
+                            {code}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <div className="grid content-start gap-1.5">
+                  <Label htmlFor="invoice-min-line" className="text-xs">
+                    Shortest line (hours)
+                  </Label>
+                  <Input
+                    id="invoice-min-line"
+                    type="number"
+                    inputMode="decimal"
+                    min="0"
+                    step="any"
+                    value={form.invoiceMinLineHours}
+                    onChange={(e) => setForm({ ...form, invoiceMinLineHours: e.target.value })}
+                    placeholder="Any length"
+                  />
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                The oldest work is billed first, and anything over the limit waits
+                for the next invoice. Shorter entries are joined into one line;
+                their hours stay the same.
+              </p>
+            </fieldset>
             <div className="flex items-start gap-3 rounded-md border p-3">
               <Checkbox
                 id="gst-zero-rated"
