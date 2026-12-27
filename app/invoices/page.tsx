@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Plus,
   Copy,
@@ -17,6 +17,7 @@ import {
   ChevronDown,
   MoreHorizontal,
   Search,
+  Sparkles,
 } from "lucide-react"
 import { toast } from "sonner"
 import { addDays, format, parseISO } from "date-fns"
@@ -77,7 +78,8 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { EditInvoiceDialog, type InvoiceEdit } from "@/components/edit-invoice-dialog"
 import { InvoiceEstimateRow, InvoiceEstimatePreview } from "@/components/invoice-estimates"
 import { buildInvoiceEstimates, invoicedSourceIds, type InvoiceEstimate } from "@/lib/invoice-estimates"
-import { groupTimeLines, timeLineItem } from "@/lib/invoice-lines"
+import { timeLineItem } from "@/lib/invoice-lines"
+import { entryLabels, fitToCap, invoiceCap, invoiceTimeLines, shortTimeLines, withLabels, type InvoiceCap } from "@/lib/invoice-limits"
 import { billedSeconds } from "@/lib/billing"
 import { PageHeader } from "@/components/page-header"
 import { HeaderSearch } from "@/components/header-search"
@@ -94,6 +96,7 @@ import { useMoney } from "@/lib/display-currency"
 import { formatCurrency, formatHours } from "@/lib/format"
 import {
   INVOICE_CURRENCY,
+  convertAmount,
   formatRateDate,
   formatWithCode,
   needsFxLock,
@@ -287,6 +290,52 @@ function WiseRequest({ invoice, clientName, onClose }: {
   )
 }
 
+/** Where the ticked work stands against the client's limit, in the limit's currency. */
+function CapNote({ cap, total, waiting, tooBig, onFit }: { cap: InvoiceCap; total: number | null; waiting: number; tooBig: number; onFit?: () => void }) {
+  const limit = formatWithCode(cap.amount, cap.currency)
+  const over = total !== null && total > cap.amount
+  return (
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border p-3 text-sm" aria-live="polite">
+      <div className="min-w-0">
+        <p className={cn("font-medium tabular-nums", over && "text-destructive")}>
+          {total === null
+            ? `Getting today's ${cap.currency} rate for the ${limit} limit…`
+            : over
+              ? `${formatWithCode(total, cap.currency)} is over the ${limit} limit`
+              : `${formatWithCode(total, cap.currency)} of the ${limit} limit`}
+        </p>
+        {total !== null && (waiting > 0 || tooBig > 0) && (
+          <p className="text-xs text-muted-foreground">
+            {waiting > 0 && `${waiting} unticked ${waiting === 1 ? "item stays" : "items stay"} unbilled for the next invoice. `}
+            {tooBig > 0 && `${tooBig} ${tooBig === 1 ? "item is" : "items are"} over the limit alone and must be ticked by hand.`}
+          </p>
+        )}
+      </div>
+      {onFit && (
+        <Button type="button" variant="outline" size="sm" onClick={onFit} disabled={total === null}>
+          Fit to limit
+        </Button>
+      )}
+    </div>
+  )
+}
+
+/** A draft can pass the limit after it is made, when it is edited or the exchange rate moves. */
+function SendCapWarning({ invoice, client }: { invoice: Invoice; client: Client | undefined }) {
+  const cap = invoiceCap(client)
+  const locked = cap && invoice.fxCurrency === cap.currency ? invoice.fxRate : null
+  const { rate: quoted } = useExchangeRate(INVOICE_CURRENCY, cap && !locked && cap.currency !== INVOICE_CURRENCY ? cap.currency : null)
+  const rate = cap?.currency === INVOICE_CURRENCY ? 1 : (locked ?? quoted)
+  if (!cap || !rate) return null
+  const total = convertAmount(invoice.total, rate)
+  if (total <= cap.amount) return null
+  return (
+    <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">
+      This invoice comes to {formatWithCode(total, cap.currency)}, over the {formatWithCode(cap.amount, cap.currency)} limit for this client. Edit it to lower the total.
+    </p>
+  )
+}
+
 /** Secondary row actions; Preview stays visible beside it on desktop and joins the menu on phones. */
 function InvoiceActionsMenu({
   invoice,
@@ -416,10 +465,16 @@ export default function InvoicesPage() {
   const [taxRate, setTaxRate] = useState("0")
   const [notes, setNotes] = useState("")
   const [dueDays, setDueDays] = useState("30")
-  const [selectedEntries, setSelectedEntries] = useState<Set<string>>(new Set())
-  const [selectedExpenses, setSelectedExpenses] = useState<Set<string>>(
-    new Set()
-  )
+  const [pickedEntries, setPickedEntries] = useState<Set<string>>(new Set())
+  const [pickedExpenses, setPickedExpenses] = useState<Set<string>>(new Set())
+  // For a client with an invoice limit, the work that fits is ticked until the person picks their own.
+  const [autoFit, setAutoFit] = useState(true)
+  // Line names the AI gave entries, for the invoice being made only.
+  const [lineLabels, setLineLabels] = useState<Map<string, string>>(new Map())
+  const [groupingId, setGroupingId] = useState<number | null>(null)
+  const groupingRun = useRef(0)
+  /** The client whose lines were already sent to the AI since the dialog opened. */
+  const autoGrouped = useRef<string | null>(null)
 
   const [createErrors, setCreateErrors] = useState<{ client?: string; items?: string; dueDays?: string }>({})
 
@@ -470,6 +525,45 @@ export default function InvoicesPage() {
     )
   }, [clientProjects, getExpensesByProject, data.invoices])
 
+  const createClient = getClient(selectedClientId)
+  const cap = invoiceCap(createClient)
+  const minLineHours = createClient?.invoiceMinLineHours
+  const { rate: quotedCapRate } = useExchangeRate(
+    INVOICE_CURRENCY,
+    createOpen && cap && cap.currency !== INVOICE_CURRENCY ? cap.currency : null
+  )
+  const capRate = cap?.currency === INVOICE_CURRENCY ? 1 : quotedCapRate
+  const taxPercent = parseFloat(taxRate) || 0
+  const capAmount = cap?.amount
+  const capFit = useMemo(
+    () => (capAmount && capRate ? fitToCap(unbilledEntries, unbilledExpenses, { cap: capAmount, rate: capRate, taxPercent, minHours: minLineHours }) : null),
+    [capAmount, capRate, unbilledEntries, unbilledExpenses, taxPercent, minLineHours]
+  )
+  const fitted = autoFit && !!cap
+  const selectedEntries = useMemo(
+    () => (fitted ? new Set(capFit?.entries.map((entry) => entry.id)) : pickedEntries),
+    [fitted, capFit, pickedEntries]
+  )
+  const selectedExpenses = useMemo(
+    () => (fitted ? new Set(capFit?.expenses.map((expense) => expense.id)) : pickedExpenses),
+    [fitted, capFit, pickedExpenses]
+  )
+
+  /** Ticks exactly these, starting from what is ticked now. */
+  function pick(entries: Set<string>, expenses: Set<string>) {
+    setCreateErrors((current) => (current.items ? { ...current, items: undefined } : current))
+    setPickedEntries(entries)
+    setPickedExpenses(expenses)
+    setAutoFit(false)
+  }
+
+  function resetGrouping() {
+    groupingRun.current += 1
+    autoGrouped.current = null
+    setGroupingId(null)
+    setLineLabels(new Map())
+  }
+
   function openCreate() {
     const configuredDueDays = Number(data.settings.defaultInvoiceDueDays)
     const defaultDueDays =
@@ -480,18 +574,20 @@ export default function InvoicesPage() {
     setTaxRate("0")
     setNotes("")
     setDueDays(String(defaultDueDays))
-    setSelectedEntries(new Set())
-    setSelectedExpenses(new Set())
+    setPickedEntries(new Set())
+    setPickedExpenses(new Set())
+    setAutoFit(true)
+    resetGrouping()
     setCreateErrors({})
     setCreateOpen(true)
   }
 
-  /** From an invoice preview: that client, with everything the preview showed already ticked. */
+  /** From an invoice preview: that client, with everything the preview showed already ticked, or what fits their limit. */
   function openCreateFor(estimate: InvoiceEstimate) {
     openCreate()
     setSelectedClientId(estimate.clientId)
-    setSelectedEntries(new Set(estimate.lines.flatMap((line) => line.entries.map((entry) => entry.id))))
-    setSelectedExpenses(new Set(estimate.lines.flatMap((line) => (line.expenseId ? [line.expenseId] : []))))
+    setPickedEntries(new Set(estimate.lines.flatMap((line) => line.entries.map((entry) => entry.id))))
+    setPickedExpenses(new Set(estimate.lines.flatMap((line) => (line.expenseId ? [line.expenseId] : []))))
     setEstimateId(null)
   }
 
@@ -559,53 +655,68 @@ export default function InvoicesPage() {
     )
   }
 
-  function clearItemsError() {
-    setCreateErrors((current) => (current.items ? { ...current, items: undefined } : current))
+  const toggled = (ids: Set<string>, id: string) => {
+    const next = new Set(ids)
+    if (!next.delete(id)) next.add(id)
+    return next
   }
 
   function toggleEntry(id: string) {
-    clearItemsError()
-    setSelectedEntries((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+    pick(toggled(selectedEntries, id), selectedExpenses)
   }
 
   function toggleExpense(id: string) {
-    clearItemsError()
-    setSelectedExpenses((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+    pick(selectedEntries, toggled(selectedExpenses, id))
   }
 
   function selectAllEntries() {
-    clearItemsError()
-    if (selectedEntries.size === unbilledEntries.length) {
-      setSelectedEntries(new Set())
-    } else {
-      setSelectedEntries(new Set(unbilledEntries.map((e) => e.id)))
-    }
+    pick(new Set(selectedEntries.size === unbilledEntries.length ? [] : unbilledEntries.map((e) => e.id)), selectedExpenses)
   }
 
   function selectAllExpenses() {
-    clearItemsError()
-    if (selectedExpenses.size === unbilledExpenses.length) {
-      setSelectedExpenses(new Set())
-    } else {
-      setSelectedExpenses(new Set(unbilledExpenses.map((e) => e.id)))
-    }
+    pick(selectedEntries, new Set(selectedExpenses.size === unbilledExpenses.length ? [] : unbilledExpenses.map((e) => e.id)))
   }
+
+  const pickedTime = useMemo(
+    () => unbilledEntries.filter((entry) => selectedEntries.has(entry.id)).sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime)),
+    [unbilledEntries, selectedEntries]
+  )
+  const canGroup = !!minLineHours && pickedTime.length > 1
+
+  /** Has the AI sort the ticked time into named lines of at least the client's shortest length. */
+  const groupWithAi = useCallback(async (entries: typeof pickedTime, minHours: number) => {
+    const names = new Map(entries.map((entry) => [entry.projectId, entry.projectName]))
+    const lines = shortTimeLines(entries, minHours, (id) => names.get(id) ?? "")
+    if (lines.length < 2) return
+    const run = ++groupingRun.current
+    setGroupingId(run)
+    try {
+      const res = await fetch("/api/group-invoice-lines", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lines, minHours }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error || "The AI didn't answer.")
+      if (groupingRun.current === run) setLineLabels(entryLabels(entries, body.groups))
+    } catch (err) {
+      if (groupingRun.current === run) toast.error("Couldn't group the lines with AI", { description: `${err instanceof Error ? err.message : ""} They are joined in date order instead.`.trim() })
+    } finally {
+      if (groupingRun.current === run) setGroupingId(null)
+    }
+  }, [])
+
+  // The work that fits the limit is known only once the exchange rate arrives, so grouping starts from here.
+  useEffect(() => {
+    if (!createOpen || !fitted || !canGroup || !minLineHours || autoGrouped.current === selectedClientId) return
+    autoGrouped.current = selectedClientId
+    void groupWithAi(pickedTime, minLineHours)
+  }, [createOpen, fitted, canGroup, minLineHours, selectedClientId, pickedTime, groupWithAi])
 
   const lineItemsPreview = useMemo(() => {
     const items: Omit<InvoiceLineItem, "id" | "invoiceId">[] = []
     // Entries that share an invoice line label bill as one line; oldest work first.
-    const picked = unbilledEntries.filter((entry) => selectedEntries.has(entry.id)).sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime))
-    for (const line of groupTimeLines(picked)) {
+    for (const line of invoiceTimeLines(withLabels(pickedTime, lineLabels), minLineHours)) {
       items.push(timeLineItem(line, line.entries[0].projectName, line.entries[0].rate))
     }
     for (const expense of unbilledExpenses) {
@@ -620,11 +731,12 @@ export default function InvoicesPage() {
       })
     }
     return items
-  }, [unbilledEntries, unbilledExpenses, selectedEntries, selectedExpenses])
+  }, [pickedTime, lineLabels, unbilledExpenses, selectedExpenses, minLineHours])
 
   const subtotal = lineItemsPreview.reduce((s, i) => s + i.amount, 0)
   const tax = subtotal * (parseFloat(taxRate) / 100)
   const total = subtotal + tax
+  const waiting = unbilledEntries.length - selectedEntries.size + unbilledExpenses.length - selectedExpenses.size
 
   async function handleCreate() {
     const parsedDueDays = Number.parseInt(dueDays, 10)
@@ -1133,8 +1245,10 @@ export default function InvoicesPage() {
                   value={selectedClientId}
                   onValueChange={(v) => {
                     setSelectedClientId(v)
-                    setSelectedEntries(new Set())
-                    setSelectedExpenses(new Set())
+                    setPickedEntries(new Set())
+                    setPickedExpenses(new Set())
+                    setAutoFit(true)
+                    resetGrouping()
                     setCreateErrors((current) => ({ ...current, client: undefined, items: undefined }))
                   }}
                 >
@@ -1315,6 +1429,40 @@ export default function InvoicesPage() {
                 </div>
               </div>
               <FieldError id="invoice-items-error" message={createErrors.items} />
+              {cap && (
+                <CapNote
+                  cap={cap}
+                  total={capRate ? convertAmount(total, capRate) : null}
+                  waiting={waiting}
+                  tooBig={capFit?.tooBig ?? 0}
+                  onFit={fitted ? undefined : () => { setCreateErrors((current) => ({ ...current, items: undefined })); setAutoFit(true) }}
+                />
+              )}
+              </div>
+            )}
+
+            {(cap || minLineHours) && lineItemsPreview.length > 0 && (
+              <div className="grid min-w-0 gap-2">
+                <div className="flex items-center justify-between gap-2">
+                  <Label>
+                    Invoice lines <span className="text-muted-foreground">({lineItemsPreview.length})</span>
+                  </Label>
+                  {canGroup && (
+                    <Button type="button" variant="ghost" size="xs" disabled={groupingId !== null} onClick={() => groupWithAi(pickedTime, minLineHours!)}>
+                      {groupingId !== null ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+                      {groupingId !== null ? "Grouping…" : lineLabels.size ? "Regroup with AI" : "Group with AI"}
+                    </Button>
+                  )}
+                </div>
+                <ul className="max-h-64 divide-y overflow-y-auto rounded-md border text-sm">
+                  {lineItemsPreview.map((line, index) => (
+                    <li key={index} className="flex min-w-0 items-start gap-3 px-3 py-2">
+                      <span className="min-w-0 flex-1 break-words">{line.description}</span>
+                      {line.type === "time" && <span className="shrink-0 text-muted-foreground tabular-nums">{line.quantity}h</span>}
+                      <span className="w-20 shrink-0 text-right font-medium tabular-nums max-sm:w-auto">{formatCurrency(line.amount)}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 
@@ -1394,6 +1542,7 @@ export default function InvoicesPage() {
                   </span>
                 </div>
               </div>
+              <SendCapWarning invoice={sendInvoice} client={getClient(sendInvoice.clientId)} />
               <div className="grid gap-2">
                 <Label htmlFor="send-subject">Subject</Label>
                 <Input

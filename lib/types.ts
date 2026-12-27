@@ -18,6 +18,11 @@ export interface Client {
   showSecondaryCurrency?: boolean
   /** Outside Canada: invoices show GST as zero-rated. */
   gstZeroRated?: boolean
+  /** The most one invoice may come to, in `invoiceCapCurrency`; null for no limit. */
+  invoiceCap?: number | null
+  invoiceCapCurrency?: string | null
+  /** Shorter time lines are joined until they reach this many hours; null leaves them as they are. */
+  invoiceMinLineHours?: number | null
   createdAt: string
 }
 

@@ -202,3 +202,9 @@ $$;
 drop trigger if exists reject_duplicate_time_entry on public.time_entries;
 create trigger reject_duplicate_time_entry before insert on public.time_entries
   for each row execute function public.reject_duplicate_time_entry();
+
+-- 021: Limit what one invoice bills a client. Null means no limit.
+alter table public.clients add column if not exists invoice_cap numeric(12,2) check (invoice_cap is null or invoice_cap > 0);
+alter table public.clients add column if not exists invoice_cap_currency text;
+alter table public.clients add column if not exists invoice_min_line_hours numeric(5,2)
+  check (invoice_min_line_hours is null or invoice_min_line_hours > 0);
