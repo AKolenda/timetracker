@@ -49,20 +49,47 @@ export type EntryOverlap = { reviewKey: string; overlapMilliseconds: number }
 
 /** Measures the union of conflicting time so simultaneous overlaps count once. */
 export function entryOverlapDetails(entries: TrackedRange[], timers: RunningRange[] = [], now = Date.now()): Map<string, EntryOverlap> {
-  const reviews = new Map<string, EntryOverlap>()
-  for (const entry of entries) {
-    if (!entry.endTime) continue
+  type ParsedRange = TimeRange & { entry: TrackedRange }
+  const byProject = new Map<string, ParsedRange[]>()
+  const saved: ParsedRange[] = []
+
+  function addRange(entry: TrackedRange) {
     const start = Date.parse(entry.startTime)
-    const end = Date.parse(entry.endTime)
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue
-    const conflicts = [
-      ...entries.filter((other) => other.id !== entry.id && other.projectId === entry.projectId && other.endTime),
-      ...timers.filter((timer) => timer.projectId === entry.projectId).map((timer) => ({ ...timer, endTime: null })),
-    ].filter((other) => Math.min(other.endTime ? Date.parse(other.endTime) : now, end) - Math.max(Date.parse(other.startTime), start) > OVERLAP_WARNING_TOLERANCE_MS)
-    const gaps = subtractRanges({ start, end }, conflicts.map((other) => ({ start: Date.parse(other.startTime), end: other.endTime ? Date.parse(other.endTime) : now })))
+    const end = entry.endTime === null ? now : Date.parse(entry.endTime)
+    // Invalid or short ranges can never exceed the warning threshold.
+    if (!(end - start > OVERLAP_WARNING_TOLERANCE_MS)) return
+
+    const range = { entry, start, end }
+    const project = byProject.get(entry.projectId)
+    if (project) project.push(range)
+    else byProject.set(entry.projectId, [range])
+    if (entry.endTime !== null) saved.push(range)
+  }
+
+  for (const entry of entries) {
+    if (entry.endTime) addRange(entry)
+  }
+  const reviews = new Map<string, EntryOverlap>()
+  if (!saved.length) return reviews
+  for (const timer of timers) addRange({ ...timer, endTime: null })
+
+  // Iterate saved entries in input order, even when projects are interleaved.
+  for (const { entry, start, end } of saved) {
+    const conflicts = byProject.get(entry.projectId)!.filter((other) =>
+      Math.min(other.end, end) - Math.max(other.start, start) > OVERLAP_WARNING_TOLERANCE_MS &&
+      (other.entry.endTime === null || other.entry.id !== entry.id)
+    )
+    if (!conflicts.length) continue
+
+    const gaps = subtractRanges({ start, end }, conflicts)
     const overlapMilliseconds = end - start - gaps.reduce((total, gap) => total + gap.end - gap.start, 0)
-    const conflictKeys = conflicts.map((other) => [other.id, other.startTime, other.endTime]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))
-    if (conflicts.length) reviews.set(entry.id, { reviewKey: JSON.stringify([entry.id, entry.projectId, entry.startTime, entry.endTime, conflictKeys]), overlapMilliseconds })
+    const conflictKeys = conflicts
+      .map(({ entry: other }) => [other.id, other.startTime, other.endTime])
+      .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+    reviews.set(entry.id, {
+      reviewKey: JSON.stringify([entry.id, entry.projectId, entry.startTime, entry.endTime, conflictKeys]),
+      overlapMilliseconds,
+    })
   }
   return reviews
 }
