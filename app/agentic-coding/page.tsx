@@ -689,6 +689,7 @@ export default function AgenticCodingPage() {
   )
   // Every day in the range gets a bar, including days without activity.
   const chartDays = useMemo<ChartDay[]>(() => {
+    if (journal.length === 0) return []
     const byDay = new Map(journal.map((day) => [day.dayStart, day]))
     const last = fetchedAt ? new Date(fetchedAt) : new Date()
     last.setHours(0, 0, 0, 0)
