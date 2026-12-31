@@ -1,6 +1,6 @@
 "use client"
 
-import { Fragment, useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { machineName } from "@/lib/agent-time-hosts"
 import { clipAgentSources } from "@/lib/agent-time-provenance"
 import {
@@ -445,7 +445,14 @@ export default function TrackerPage() {
   const todayEntryDate = localDateString(new Date(), data.settings.timezone)
 
   const [timerProject, setTimerProject] = useState("")
-  const [timerDesc, setTimerDesc] = useState("")
+  // Keep typing out of the time log's render path. The input unmounts when there are no projects.
+  const timerDescInput = useRef<HTMLInputElement>(null)
+  const detachedTimerDesc = useRef("")
+  const attachTimerDesc = useCallback((input: HTMLInputElement | null) => {
+    if (input) input.value = detachedTimerDesc.current
+    else if (timerDescInput.current) detachedTimerDesc.current = timerDescInput.current.value
+    timerDescInput.current = input
+  }, [])
   const [timerBillable, setTimerBillable] = useState(true)
   const [editOpen, setEditOpen] = useState(false)
   const [editEntry, setEditEntry] = useState<TimeEntry | null>(null)
@@ -1008,6 +1015,11 @@ export default function TrackerPage() {
     setHoursForm((current) => ({ ...current, description: "", hours: "" }))
   }
 
+  function setTimerDesc(value: string) {
+    if (timerDescInput.current) timerDescInput.current.value = value
+    else detachedTimerDesc.current = value
+  }
+
   function handleStart() {
     if (!timerProject) {
       toast.error("Select a project first")
@@ -1016,7 +1028,7 @@ export default function TrackerPage() {
     startTimer({
       id: newId(),
       projectId: timerProject,
-      description: timerDesc,
+      description: timerDescInput.current?.value ?? detachedTimerDesc.current,
       startTime: new Date().toISOString(),
       billable: timerBillable,
     })
@@ -1509,11 +1521,10 @@ export default function TrackerPage() {
             <div className="flex flex-col gap-3">
               <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center lg:grid-cols-[minmax(0,1fr)_220px_auto] xl:grid-cols-[minmax(0,1fr)_260px_auto]">
                 <Input
+                  ref={attachTimerDesc}
                   data-testid="timer-description"
                   aria-label="What are you working on?"
                   placeholder="What are you working on?"
-                  value={timerDesc}
-                  onChange={(e) => setTimerDesc(e.target.value)}
                   className="h-10 min-w-0 w-full max-sm:h-11 sm:col-span-2 lg:col-span-1"
                 />
                 <Popover open={projectPickerOpen} onOpenChange={setProjectPickerOpen}>
