@@ -176,7 +176,7 @@ export async function GET(request: NextRequest) {
     const to = parseDateBoundary(searchParams.get("to"), "end")
     const gapMinutes = parseGapMinutes(searchParams.get("gapMinutes"))
     const includeLive = searchParams.get("includeLive") === "true"
-    // Billing callers (tracker, project folders) only use T3 Code work; activity stats keep everything.
+    // Managed trackers can also review work done outside T3 Code.
     const t3Only = searchParams.get("t3Only") === "true"
 
     if (from !== null && to !== null && from >= to) {

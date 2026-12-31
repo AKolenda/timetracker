@@ -724,9 +724,10 @@ export default function SettingsPage() {
                 </SelectContent>
               </Select>
               <p className="text-xs text-muted-foreground">
-                Adds an ≈ converted line under the dashboard revenue totals.
-                The USD/CAD switch in the page header is the main currency
-                setting; this estimate is hidden when it matches that choice.
+                Adds an ≈ converted line under the dashboard revenue totals.{" "}
+                {managedSite
+                  ? `Your main currency is ${INVOICE_CURRENCY}. `
+                  : "The estimate is hidden when it matches the currency selected in the page header. "}
                 Rate refreshes daily from frankfurter.app.
               </p>
             </div>

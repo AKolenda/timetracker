@@ -83,6 +83,7 @@ import { PageHeader } from "@/components/page-header"
 import { SheetAction } from "@/components/more-sheet"
 import { RowActionsMenu } from "@/components/row-actions-menu"
 import { useStore } from "@/lib/store"
+import { managedSite } from "@/lib/site"
 import { newId } from "@/lib/utils"
 import { useMoney } from "@/lib/display-currency"
 import { formatClock, formatDuration, formatHours, formatTimeRange as timeRange } from "@/lib/format"
@@ -701,13 +702,15 @@ export default function TrackerPage() {
     ),
     [agentTimeCutoff, availableAgentIntervals, data.timeEntries, data.activeTimers, data.settings.agentTimeMaxMinutes, ignoredAgentRanges, projectMappings]
   )
-  // One row per T3 thread an agent is working in right now; personal folders stay hidden.
+  // Keep linked native and T3 activity together. Personal folders stay hidden.
   const liveAgentWork = useMemo(() => (agentTime?.live ?? []).flatMap((block) => {
     const projectId = projectMappings[block.project]
     if (projectId === PERSONAL_AGENT_PROJECT) return []
     const threads = new Map<string, AgentTimeSourceInterval[]>()
     for (const source of block.sourceIntervals ?? []) {
-      const key = `${source.hostUrl ?? ""}|${source.conversationId || block.id}`
+      const key = source.canonicalConversationId || source.conversationId
+        ? conversationKey(source)
+        : `${source.hostUrl ?? ""}|${block.id}`
       threads.set(key, [...(threads.get(key) ?? []), source])
     }
     return [...threads].map(([key, sources]) => ({
@@ -793,7 +796,7 @@ export default function TrackerPage() {
         : 15
       const demo = process.env.NEXT_PUBLIC_E2E_FIXTURES === "true" && new URLSearchParams(window.location.search).get("fixture") === "demo"
       const fixture = mobileFixtureRequested() ? "&fixture=mobile" : demo ? "&fixture=demo" : ""
-      const response = await fetch(`/api/agent-time?gapMinutes=${gap}&from=${HARD_AGENT_TIME_START_DATE}&t3Only=true&withLive=true${fixture}`)
+      const response = await fetch(`/api/agent-time?gapMinutes=${gap}&from=${HARD_AGENT_TIME_START_DATE}&t3Only=${!managedSite}&withLive=true${fixture}`)
       if (!response.ok) throw new Error("Agent Time is not available")
       const payload = (await response.json()) as AgentTimeResponse
       if (request === agentTimeRequest.current && !(background && backgroundRefreshBlocked())) setAgentTime(payload)
@@ -1876,7 +1879,9 @@ export default function TrackerPage() {
           }
         })}
       />
-      <TrackerReviewDialog open={projectsOpen} onOpenChange={setProjectsOpen} title="Project mappings" description="Choose where each T3 Code project's time goes. It's saved on the project, so you can also change it on the Projects page. Personal projects stay out of imports." emptyText="No T3 Code projects to map."
+      <TrackerReviewDialog open={projectsOpen} onOpenChange={setProjectsOpen} title="Project mappings"
+        description="Choose where each project's time goes. You can also change the mapping on the Projects page. Personal projects stay out of imports."
+        emptyText="No projects to map."
         items={mappingFolders.map((agentProject) => ({ id: agentProject, searchText: `${agentProject} ${t3ProjectTitles.get(agentProject) ?? ""} ${getProject(projectMappings[agentProject])?.name ?? ""}`, content: <div data-testid="import-project-row" className="grid min-w-0 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
           <div className="min-w-0"><p className="break-words text-sm font-medium">{agentProject}</p>{t3ProjectTitles.get(agentProject) && <p className="text-xs text-muted-foreground">T3 Code: {t3ProjectTitles.get(agentProject)}</p>}{!projectMappings[agentProject] && <p className="text-xs text-muted-foreground">Choose a destination</p>}</div>
           <ImportProjectPicker value={projectMappings[agentProject] ?? ""} onChange={(value) => saveProjectMapping(agentProject, value)} choices={agentProjectChoices} />
