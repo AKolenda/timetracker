@@ -1,6 +1,6 @@
 "use client"
 
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import Image from "next/image"
 import { format } from "date-fns"
 import { ArrowLeft, ChevronDown, Copy, LoaderCircle, Search } from "lucide-react"
@@ -249,6 +249,21 @@ export function EntryChats({ description, sources, start, end, labels, inferred 
   const pages = Math.max(1, Math.ceil(filtered.length / CHAT_PAGE_SIZE))
   const currentPage = Math.min(page, pages - 1)
   const selected = conversations.find((source) => conversationKey(source) === selectedKey) ?? conversations[0] ?? null
+  const firstKey = conversations.length ? conversationKey(conversations[0]) : null
+
+  // Keep the first row highlighted, but only auto-select it when sm:flex shows the transcript.
+  // Once selected, keep the transcript mounted across Back and viewport changes.
+  useLayoutEffect(() => {
+    if (firstKey === null || selectedKey !== null) return
+    const wide = window.matchMedia("(min-width: 40rem)")
+    const selectFirst = () => {
+      if (wide.matches) setSelectedKey(firstKey)
+    }
+    selectFirst()
+    wide.addEventListener("change", selectFirst)
+    return () => wide.removeEventListener("change", selectFirst)
+  }, [firstKey, selectedKey])
+
   const totalSeconds = conversations.reduce((total, source) => total + source.durationSeconds, 0)
   const factorOf = (source: ConversationSource) => normalizeBillFactor(chatFactors?.[conversationKey(source)] ?? 1)
   const rowLayout = figure != null || children != null
@@ -292,7 +307,7 @@ export function EntryChats({ description, sources, start, end, labels, inferred 
             {pages > 1 && <div className="flex shrink-0 items-center justify-between border-t px-2 py-1.5 text-xs text-muted-foreground"><Button size="xs" variant="ghost" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</Button><span className="tabular-nums">{currentPage + 1} / {pages}</span><Button size="xs" variant="ghost" disabled={currentPage >= pages - 1} onClick={() => setPage(currentPage + 1)}>Next</Button></div>}
           </aside>
           <div className={`${mobileView === "chat" ? "flex" : "hidden"} min-h-0 min-w-0 flex-1 sm:flex`}>
-            {selected
+            {selected && selectedKey !== null
               ? <ChatTranscript key={conversationKey(selected)} source={selected} entryStart={start} entryEnd={end} factor={factorOf(selected)} onSetFactor={onSetChatFactor ? (factor) => onSetChatFactor(selected, factor) : undefined} onBack={() => setMobileView("list")} />
               : <p className="m-auto p-6 text-sm text-muted-foreground">Select a chat to read it.</p>}
           </div>
