@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
     for (const entry of pending) running.add(entry.id)
     if (pending.length) after(async () => {
       try {
-        const settings = await getDataProvider().getSettings()
+        const settings = await getDataProvider().getAgentTimeHostSettings()
         await Promise.all(pending.map((entry) => nameEntry(entry, settings.agentTimeHosts || [])))
       } finally { for (const entry of pending) running.delete(entry.id) }
     })

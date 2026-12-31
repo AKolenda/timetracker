@@ -35,7 +35,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ transcript: { source, conversationId: id, title: "Fixture chat", messages, totalMessages: messages.length, nextOffset: null } })
   }
   try {
-    const settings = await getDataProvider().getSettings()
+    const settings = await getDataProvider().getAgentTimeHostSettings()
     const remote = await readRemoteTranscript(source, id, host, settings.agentTimeHosts || [], offset)
     const local = !remote && !host ? await readTranscript(source, id) : null
     const transcript = remote || (local ? { ...local, messages: local.messages.slice(offset, offset + 100), totalMessages: local.messages.length, nextOffset: offset + 100 < local.messages.length ? offset + 100 : null } : null)

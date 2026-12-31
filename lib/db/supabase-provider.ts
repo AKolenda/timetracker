@@ -10,7 +10,7 @@ import type {
   Settings,
 } from "../types"
 import { defaultSettings } from "../types"
-import type { DataProvider } from "./provider"
+import type { AgentTimeHostSettings, DataProvider } from "./provider"
 import { parseAgentTimeHosts, parseAgentTimeHostLabels } from "../agent-time-hosts"
 import { normalizeBillFactor } from "../billing"
 import { parseWeekendSendRule } from "../invoice-schedule"
@@ -92,6 +92,13 @@ function parseChatBillFactors(value: unknown): Record<string, number> {
   return Object.fromEntries(Object.entries(value).filter(([, factor]) => typeof factor === "number" && Number.isFinite(factor)).map(([key, factor]) => [key, normalizeBillFactor(factor)]))
 }
 
+function rowToAgentTimeHostSettings(row: Record<string, unknown>): AgentTimeHostSettings {
+  return {
+    agentTimeHosts: parseAgentTimeHosts(row.agent_time_hosts),
+    agentTimeHostLabels: parseAgentTimeHostLabels(row.agent_time_host_labels),
+  }
+}
+
 export function rowToSettings(row: Record<string, unknown>): Settings {
   return {
     id: row.id as string,
@@ -127,9 +134,8 @@ export function rowToSettings(row: Record<string, unknown>): Settings {
     paymentReminderMessage: (row.payment_reminder_message as string) ?? "",
     displayCurrency: (row.display_currency as string) ?? "",
     secondaryRemittance: parseSecondaryRemittance(row.secondary_remittance),
-    agentTimeHosts: parseAgentTimeHosts(row.agent_time_hosts),
+    ...rowToAgentTimeHostSettings(row),
     agentTimeMaxMinutes: typeof row.agent_time_max_minutes === "number" ? row.agent_time_max_minutes : null,
-    agentTimeHostLabels: parseAgentTimeHostLabels(row.agent_time_host_labels),
     agentTimeChatBillFactors: parseChatBillFactors(row.agent_time_chat_bill_factors),
   }
 }
@@ -452,6 +458,26 @@ export class SupabaseProvider implements DataProvider {
       .maybeSingle()
     if (error) throw error
     return data ? rowToSettings(data) : defaultSettings
+  }
+
+  async getAgentTimeHostSettings({ includeLabels = false } = {}): Promise<AgentTimeHostSettings> {
+    const settings = this.db.from("settings")
+    const query = includeLabels
+      ? settings.select("agent_time_hosts,agent_time_host_labels")
+      : settings.select("agent_time_hosts")
+    const { data, error } = await query.eq("id", "default").maybeSingle()
+    if (error) {
+      // Before migrations 008/009, select * still returns any available hosts.
+      if (
+        (error.code === "42703" || error.code === "PGRST204") &&
+        (/\bagent_time_hosts\b/.test(error.message) ||
+          (includeLabels && /\bagent_time_host_labels\b/.test(error.message)))
+      ) {
+        return this.getSettings()
+      }
+      throw error
+    }
+    return data ? rowToAgentTimeHostSettings(data) : defaultSettings
   }
 
   async updateSettings(updates: Partial<Settings>): Promise<void> {

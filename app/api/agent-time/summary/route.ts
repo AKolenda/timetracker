@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Invalid activity interval." }, { status: 400 })
     }
     if (process.env.NEXT_PUBLIC_E2E_FIXTURES === "true" && body.sources.every((s: { conversationId?: string }) => s.conversationId?.startsWith("fixture-"))) return NextResponse.json({ title: "Review interval activity", source: "codex", configured: true })
-    const settings = await getDataProvider().getSettings()
+    const settings = await getDataProvider().getAgentTimeHostSettings()
     const sources = body.sources as { source: string; conversationId: string; hostUrl?: string; conversationTitle?: string }[]
     if (sources.some((s) => !isTranscriptId(s.conversationId) || typeof s.source !== "string" || (s.hostUrl !== undefined && typeof s.hostUrl !== "string"))) return NextResponse.json({ error: "Invalid chat reference." }, { status: 400 })
     const result = await titleActivityInterval(start, end, sources, settings.agentTimeHosts || [])

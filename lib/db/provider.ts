@@ -10,6 +10,8 @@ import type {
   Settings,
 } from "../types"
 
+export type AgentTimeHostSettings = Pick<Settings, "agentTimeHosts" | "agentTimeHostLabels">
+
 export interface DataProvider {
   // Clients
   getClients(): Promise<Client[]>
@@ -42,6 +44,7 @@ export interface DataProvider {
 
   // Settings
   getSettings(): Promise<Settings>
+  getAgentTimeHostSettings(options?: { includeLabels?: boolean }): Promise<AgentTimeHostSettings>
   updateSettings(updates: Partial<Settings>): Promise<void>
 
   // Active timers (persisted so they sync across browsers)

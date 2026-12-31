@@ -186,7 +186,7 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const settings = await getDataProvider().getSettings()
+    const settings = await getDataProvider().getAgentTimeHostSettings({ includeLabels: true })
     const payload = await fetchAgentTime(settings.agentTimeHosts || [], settings.agentTimeHostLabels || {})
     const data = toImportData(payload, {
       project,
