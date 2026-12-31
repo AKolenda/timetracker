@@ -16,7 +16,7 @@ const MAX_GAP_MINUTES = 24 * 60
 /** An open T3 Code project: `name` matches interval projects, `title` is what T3 Code shows. */
 export type T3Project = { name: string; title: string }
 
-/** Only T3 Code work is billed; plain Claude and Codex sessions outside T3 stay out of imports. */
+/** Source used when the caller limits imports to T3 Code. */
 export const BILLABLE_AGENT_SOURCE = "T3 Code"
 
 type AgentTimePayload = {
@@ -336,7 +336,7 @@ export function toImportData(
     timezone: payload.timezone,
     projects: [...new Set(options.t3Only
       ? [...payload.t3Projects.map((project) => project.name), ...payload.intervals.filter((interval) => interval.source === BILLABLE_AGENT_SOURCE).map((interval) => interval.project)]
-      : payload.projects)].sort((a, b) => a.localeCompare(b)),
+      : [...payload.projects, ...payload.t3Projects.map((project) => project.name)])].sort((a, b) => a.localeCompare(b)),
     t3Projects: [...payload.t3Projects].sort((a, b) => a.name.localeCompare(b.name)),
     gapMinutes: options.gapMinutes,
     offline: payload.offline ?? [],

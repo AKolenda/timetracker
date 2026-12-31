@@ -13,6 +13,7 @@ import {
 
 import { formatCurrency } from "./format"
 import { INVOICE_CURRENCY } from "./invoice-currency"
+import { managedSite } from "./site"
 import { fetchQuote } from "./use-exchange-rate"
 
 export const DISPLAY_CURRENCIES = ["USD", "CAD"] as const
@@ -28,6 +29,8 @@ const CHANGE_EVENT = "timetracker:display-currency"
 let memoryChoice: DisplayCurrency | null = null
 
 function readStored(): DisplayCurrency {
+  // Managed sites use their invoice currency even if a browser saved a previous choice.
+  if (managedSite) return DEFAULT_CURRENCY
   if (memoryChoice) return memoryChoice
   try {
     const value = window.localStorage.getItem(STORAGE_KEY)
@@ -78,6 +81,7 @@ export function DisplayCurrencyProvider({ children }: { children: ReactNode }) {
   }, [currency])
 
   const setCurrency = useCallback((next: DisplayCurrency) => {
+    if (managedSite) return
     try {
       window.localStorage.setItem(STORAGE_KEY, next)
       memoryChoice = null

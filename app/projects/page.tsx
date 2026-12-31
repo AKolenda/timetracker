@@ -51,6 +51,7 @@ import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
 import { PageHeader } from "@/components/page-header"
 import { ProjectStatusBadge, projectStatusLabels } from "@/components/status-badge"
 import { useStore } from "@/lib/store"
+import { managedSite } from "@/lib/site"
 import { useMoney } from "@/lib/display-currency"
 import { formatHours } from "@/lib/format"
 import { formatDistanceToNowStrict } from "date-fns"
@@ -101,7 +102,7 @@ export default function ProjectsPage() {
   useEffect(() => {
     if (!dialogOpen || detectedFolders) return
     let cancelled = false
-    fetch(`/api/agent-time?foldersOnly=true&t3Only=true${fixtureQuery()}`)
+    fetch(`/api/agent-time?foldersOnly=true&t3Only=${!managedSite}${fixtureQuery()}`)
       .then((response) => (response.ok ? response.json() : { projects: [] }))
       .then((body: { folders?: unknown; projects?: unknown }) => {
         if (cancelled) return

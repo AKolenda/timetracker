@@ -6,6 +6,7 @@ import { LoadErrorBanner } from "@/components/load-error-banner"
 import { MoreSheet, SheetSection } from "@/components/more-sheet"
 import { Button } from "@/components/ui/button"
 import { SidebarTrigger } from "@/components/ui/sidebar"
+import { managedSite } from "@/lib/site"
 import { cn } from "@/lib/utils"
 
 /** The page's one main action, drawn icon-only on phones. */
@@ -57,7 +58,7 @@ export interface PageHeaderProps {
 export function PageHeader({
   title,
   actions,
-  currencyToggle = true,
+  currencyToggle: allowCurrencyToggle = true,
   center,
   centerOnDesktop = false,
   primary,
@@ -65,6 +66,7 @@ export function PageHeader({
   moreCount,
   onMoreClear,
 }: PageHeaderProps) {
+  const currencyToggle = allowCurrencyToggle && !managedSite
   const showMore = Boolean(more) || currencyToggle
   // Pages that haven't adopted the phone props keep their buttons on the row
   // (scrolling sideways rather than wrapping) until they do.
