@@ -5,9 +5,10 @@ import { homedir } from "node:os"
 import path from "node:path"
 import { createSummaryJobs } from "./summary-jobs"
 import { isMissingCommand, run as runCli } from "./ai-text"
+import { T3SignedOut, T3Unavailable, askT3, t3Catalog, t3Configured } from "./t3-agent"
 import { readTranscript } from "@/lib/agent-transcripts"
 
-export type SummaryProvider = "codex" | "claude" | "api"
+export type SummaryProvider = "codex" | "claude" | "api" | "t3"
 export type SummaryResult = { title: string | null; source: "cache" | SummaryProvider | "unavailable" }
 
 const CACHE_DIR = path.join(homedir(), ".cache", "timetracker")
@@ -19,7 +20,7 @@ const CLI_TIMEOUT_MS = 90_000
 // Provider order and models follow the machine's own agent logins, the same way
 // T3 Code drives the Codex and Claude Code CLIs. Override with env vars.
 const PROVIDER_ORDER = (process.env.AGENT_SUMMARY_PROVIDERS || "codex,claude")
-  .split(",").map((value) => value.trim()).filter((value): value is SummaryProvider => value === "codex" || value === "claude" || value === "api")
+  .split(",").map((value) => value.trim()).filter((value): value is SummaryProvider => value === "codex" || value === "claude" || value === "api" || (value === "t3" && t3Configured()))
 const CODEX_MODEL = process.env.AGENT_SUMMARY_CODEX_MODEL || "gpt-6.1-terra"
 const CODEX_EFFORT = process.env.AGENT_SUMMARY_CODEX_EFFORT || "low"
 const CLAUDE_CLI_MODEL = process.env.AGENT_SUMMARY_CLAUDE_MODEL || "claude-haiku-5-5"
@@ -140,7 +141,27 @@ async function viaApi(excerpt: string) {
   return cleanTitle(response.content.find((block) => block.type === "text")?.text ?? "")
 }
 
-const providers: Record<SummaryProvider, (excerpt: string) => Promise<string>> = { codex: viaCodex, claude: viaClaude, api: viaApi }
+/** For a server account without a CLI of its own: T3 Code's default model, then its backup. */
+async function viaT3(excerpt: string) {
+  try {
+    const { fallback, backup } = await t3Catalog()
+    for (const pick of [fallback, backup]) {
+      if (!pick) continue
+      try {
+        const title = cleanTitle(await askT3(`${INSTRUCTIONS} The chat follows.\n\n${excerpt}`, { ...pick, effort: "low" }, CLI_TIMEOUT_MS))
+        if (title) return title
+      } catch (error) {
+        if (!(error instanceof T3SignedOut)) throw error
+      }
+    }
+  } catch (error) {
+    // Nobody to ask right now, so the entry keeps the chat's own title.
+    if (!(error instanceof T3Unavailable)) throw error
+  }
+  return ""
+}
+
+const providers: Record<SummaryProvider, (excerpt: string) => Promise<string>> = { codex: viaCodex, claude: viaClaude, api: viaApi, t3: viaT3 }
 
 export function availableProviders() {
   return PROVIDER_ORDER.filter((provider) => !unavailableProviders.has(provider))
