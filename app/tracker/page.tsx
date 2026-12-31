@@ -650,6 +650,7 @@ export default function TrackerPage() {
     }
     const projectNames = new Map(data.projects.map((project) => [project.id, project.name]))
     const result = new Map<string, AgentTimeSourceInterval[]>()
+    let timedIntervals: { interval: AgentTimeInterval; start: number; end: number }[] | undefined
     for (const entry of data.timeEntries) {
       const start = Date.parse(entry.startTime)
       const end = entry.endTime ? Date.parse(entry.endTime) : NaN
@@ -661,13 +662,16 @@ export default function TrackerPage() {
         })), start, end))
         continue
       }
+      timedIntervals ??= intervals.map((interval) => ({
+        interval, start: Date.parse(interval.start), end: Date.parse(interval.end),
+      }))
       const projectName = projectNames.get(entry.projectId)
-      const matching = intervals.filter((interval) =>
-        Date.parse(interval.end) > start && Date.parse(interval.start) < end && (
+      const matching = timedIntervals.filter(({ interval, start: blockStart, end: blockEnd }) =>
+        blockEnd > start && blockStart < end && (
           projectMappings[interval.project] === entry.projectId || interval.project === projectName ||
           interval.sourceIntervals?.some((source) => (source.conversationSummary || source.conversationTitle) === entry.description))
       )
-      result.set(entry.id, clipAgentSources(matching.flatMap((interval) => interval.sourceIntervals || []), start, end))
+      result.set(entry.id, clipAgentSources(matching.flatMap(({ interval }) => interval.sourceIntervals || []), start, end))
     }
     return result
   }, [agentTime, data.projects, data.timeEntries, projectMappings])
