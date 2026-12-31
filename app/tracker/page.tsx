@@ -901,24 +901,45 @@ export default function TrackerPage() {
   }
 
   const pendingTitleIds = JSON.stringify(data.timeEntries.filter((entry) => entry.agentTimeTitleStatus === "pending").map((entry) => entry.id).sort().slice(0, 100))
+  const nextTitlePoll = useRef<{ ids: string; due: number } | null>(null)
   useEffect(() => {
+    const next = nextTitlePoll.current
+    nextTitlePoll.current = null
     const ids = JSON.parse(pendingTitleIds) as string[]
     if (!ids.length) return
+    const interval = 5000
     let stopped = false
     let running = false
     async function poll() {
       if (running) return
       running = true
+      const due = performance.now() + interval
       try {
         const response = await fetch("/api/agent-time/title-jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ids }) })
         if (!response.ok) return
         const result = await response.json() as { entries: Pick<TimeEntry, "id" | "description" | "agentTimeTitleStatus">[] }
-        if (!stopped) syncAgentTimeTitles(result.entries)
+        if (stopped) return
+        // Only carry the deadline across the exact shrink caused by completed titles.
+        // Failures, retries and newly exposed IDs in the first 100 still poll immediately.
+        const statuses = new Map(result.entries.map((entry) => [entry.id, entry.agentTimeTitleStatus]))
+        const remaining = ids.filter((id) => statuses.get(id) !== null)
+        if (remaining.length && remaining.length < ids.length && remaining.every((id) => statuses.get(id) === "pending")) {
+          nextTitlePoll.current = { ids: JSON.stringify(remaining), due }
+        }
+        syncAgentTimeTitles(result.entries)
       } finally { running = false }
     }
-    void poll().catch(() => undefined)
-    const timer = setInterval(() => { void poll().catch(() => undefined) }, 5000)
-    return () => { stopped = true; clearInterval(timer) }
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    let timer: ReturnType<typeof setInterval>
+    function start() {
+      const tick = () => { void poll().catch(() => undefined) }
+      tick()
+      timer = setInterval(tick, interval)
+    }
+    const delay = next?.ids === pendingTitleIds ? next.due - performance.now() : 0
+    if (delay > 0) timeout = setTimeout(start, Math.ceil(delay))
+    else start()
+    return () => { stopped = true; clearTimeout(timeout); clearInterval(timer) }
   }, [pendingTitleIds, syncAgentTimeTitles])
 
   // Keep Agent Time current while the tracker is open, so new and running work shows up without a reload.
