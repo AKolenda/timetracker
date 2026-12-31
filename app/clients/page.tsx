@@ -411,7 +411,7 @@ export default function ClientsPage() {
               {data.clients.length === 1 ? "client" : "clients"} · Select a
               client to see billing
             </span>
-            <span>All time · USD · Drafts excluded</span>
+            <span>All time · {INVOICE_CURRENCY} · Drafts excluded</span>
           </div>
           <div className="grid min-w-0 overflow-hidden rounded-lg border bg-card lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
             <div className="min-w-0" aria-label="Clients">
@@ -600,7 +600,7 @@ export default function ClientsPage() {
                   tone={selectedClient.invoiceScheduleEnabled && selectedClient.invoiceScheduleWeeks ? "success" : "default"}
                 />
               </FactBox>
-              <p className="mt-1.5 text-xs text-muted-foreground">All time · USD · Drafts excluded</p>
+              <p className="mt-1.5 text-xs text-muted-foreground">All time · {INVOICE_CURRENCY} · Drafts excluded</p>
               <h3 className="mt-4 text-xs text-muted-foreground">
                 Recent invoices{clientInvoices.length > 0 && ` · ${clientInvoices.length} total`}
               </h3>
@@ -633,7 +633,7 @@ export default function ClientsPage() {
             </DialogTitle>
           </DialogHeader>
           <p className="text-xs text-muted-foreground">
-            All time · USD · Drafts excluded
+            All time · {INVOICE_CURRENCY} · Drafts excluded
           </p>
           <Input
             aria-label="Search invoices"

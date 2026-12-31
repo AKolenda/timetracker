@@ -1,4 +1,4 @@
-import { isCurrencyCode, type ExchangeQuote } from "./invoice-currency"
+import { INVOICE_CURRENCY, isCurrencyCode, type ExchangeQuote } from "./invoice-currency"
 
 /** ECB reference rates via Frankfurter, published once per business day. */
 export async function fetchExchangeRate(
@@ -23,5 +23,5 @@ export async function fetchExchangeRate(
 }
 
 export function rateErrorMessage(currency: string): string {
-  return `Couldn't get today's USD→${currency} exchange rate, so the invoice wasn't issued. Try again in a minute.`
+  return `Couldn't get today's ${INVOICE_CURRENCY}→${currency} exchange rate, so the invoice wasn't issued. Try again in a minute.`
 }

@@ -100,6 +100,12 @@ printf '%s\n' "$target" >"$release/public/deploy-version.txt"
   pnpm install --frozen-lockfile
   pnpm build
 )
+# A site with APP_USER set runs without root. It may read the release but only write Next's cache.
+if [[ -n "${APP_USER:-}" ]]; then
+  chmod -R o+rX "$release"
+  mkdir -p "$release/.next/cache"
+  chown -R "$APP_USER:" "$release/.next/cache"
+fi
 log "Build passed; activating $target"
 switched=1
 activate "$release"

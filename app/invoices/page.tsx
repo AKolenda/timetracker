@@ -81,6 +81,7 @@ import { buildInvoiceEstimates, invoicedSourceIds, type InvoiceEstimate } from "
 import { timeLineItem } from "@/lib/invoice-lines"
 import { afterCapStart, entryLabels, fitToCap, invoiceCap, invoiceTimeLines, shortTimeLines, withLabels, type InvoiceCap } from "@/lib/invoice-limits"
 import { billedSeconds } from "@/lib/billing"
+import { ContractorBadge } from "@/components/contractor-badge"
 import { PageHeader } from "@/components/page-header"
 import { HeaderSearch } from "@/components/header-search"
 import { SheetAction } from "@/components/more-sheet"
@@ -1365,6 +1366,7 @@ export default function InvoicesPage() {
                             {entry.projectName}:{" "}
                             {entry.description || "Untitled"}
                           </span>
+                          <ContractorBadge entry={entry} />
                           <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                             {formatHours(billedSeconds(entry))}h
                           </span>

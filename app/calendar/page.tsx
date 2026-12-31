@@ -28,6 +28,8 @@ import { useStore } from "@/lib/store"
 import { useMoney } from "@/lib/display-currency"
 import { formatHours } from "@/lib/format"
 import { billedSeconds } from "@/lib/billing"
+import { contractorName, isContractorEntry } from "@/lib/contractor"
+import { ContractorBadge } from "@/components/contractor-badge"
 import { cn } from "@/lib/utils"
 import { scheduledSendsUntil } from "@/lib/invoice-schedule"
 import type { InvoiceSendOverride } from "@/app/api/invoice-send-override/route"
@@ -498,7 +500,7 @@ export default function CalendarPage() {
                             <li key={e.id} className="flex items-center justify-between gap-3 px-4 py-2.5">
                               <div className="min-w-0 flex-1">
                                 <p className="truncate text-sm font-medium">{e.description || "Untitled"}</p>
-                                <p className="truncate text-xs text-muted-foreground">{e.project?.name ?? "No project"}{e.client && ` · ${e.client.name}`}</p>
+                                <p className="truncate text-xs text-muted-foreground">{e.project?.name ?? "No project"}{e.client && ` · ${e.client.name}`}{isContractorEntry(e) && ` · ${contractorName}`}</p>
                               </div>
                               <div className="shrink-0 text-right tabular-nums">
                                 <p className="text-sm font-medium">{formatHours(e.duration)}h</p>
@@ -525,6 +527,7 @@ export default function CalendarPage() {
                                 <span className="truncate">
                                   {e.description || e.project?.name || "Untitled"}
                                 </span>
+                                <ContractorBadge entry={e} />
                               </div>
                               <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                                 {formatHours(e.duration)}h

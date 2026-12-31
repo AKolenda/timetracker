@@ -71,6 +71,7 @@ import {
   reminderDays,
 } from "@/lib/payment-reminders"
 import { formatCurrency } from "@/lib/format"
+import { managedSite } from "@/lib/site"
 import { localDateString } from "@/lib/datetime"
 
 const CURRENCIES = [
@@ -181,6 +182,7 @@ export default function SettingsPage() {
   const [testSending, setTestSending] = useState(false)
 
   useEffect(() => {
+    if (managedSite) return
     fetch("/api/set-resend-key")
       .then((r) => r.json())
       .then((d) =>
@@ -714,7 +716,7 @@ export default function SettingsPage() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">None</SelectItem>
-                  {CURRENCIES.filter((c) => c.value !== "USD").map((c) => (
+                  {CURRENCIES.filter((c) => c.value !== INVOICE_CURRENCY).map((c) => (
                     <SelectItem key={c.value} value={c.value}>
                       {c.label}
                     </SelectItem>
@@ -965,7 +967,7 @@ export default function SettingsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
-            <div className="grid gap-2">
+            {!managedSite && <div className="grid gap-2">
               <Label htmlFor="agent-time">Collector URLs (one per line)</Label>
               <Textarea
                 id="agent-time"
@@ -980,8 +982,8 @@ export default function SettingsPage() {
                 Add each machine running Agent Time. Overlapping activity is
                 merged so time is not counted twice.
               </p>
-            </div>
-            {(form.agentTimeHosts || []).some((url) => url.trim()) && (
+            </div>}
+            {!managedSite && (form.agentTimeHosts || []).some((url) => url.trim()) && (
               <div className="grid gap-3 sm:grid-cols-2">
                 {(form.agentTimeHosts || [])
                   .filter((url) => url.trim())
@@ -1053,7 +1055,7 @@ export default function SettingsPage() {
           description="Sending invoices by email. Each card here saves on its own."
         />
 
-        <Card id="settings-email-integration" className="scroll-mt-20 max-sm:gap-4 max-sm:py-4 max-sm:[&_[data-slot=card-header]]:px-3 max-sm:[&_[data-slot=card-content]]:px-3 max-sm:[&_[data-slot=card-footer]]:px-3">
+        {!managedSite && <Card id="settings-email-integration" className="scroll-mt-20 max-sm:gap-4 max-sm:py-4 max-sm:[&_[data-slot=card-header]]:px-3 max-sm:[&_[data-slot=card-content]]:px-3 max-sm:[&_[data-slot=card-footer]]:px-3">
           <CardHeader>
             <CardTitle className="text-sm font-medium">Email integration</CardTitle>
             <CardDescription className="text-xs max-sm:hidden">
@@ -1172,7 +1174,7 @@ export default function SettingsPage() {
               </>
             )}
           </CardContent>
-        </Card>
+        </Card>}
 
         <Card id="settings-email-format" className="scroll-mt-20 max-sm:gap-4 max-sm:py-4 max-sm:[&_[data-slot=card-header]]:px-3 max-sm:[&_[data-slot=card-content]]:px-3 max-sm:[&_[data-slot=card-footer]]:px-3">
           <CardHeader>
@@ -1187,7 +1189,7 @@ export default function SettingsPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
-            <div className="grid gap-2">
+            {!managedSite && <div className="grid gap-2">
               <Label htmlFor="email-from">From address</Label>
               <Input
                 id="email-from"
@@ -1202,7 +1204,7 @@ export default function SettingsPage() {
                 Must be on a domain you&apos;ve verified in Resend. Falls back
                 to your business email.
               </p>
-            </div>
+            </div>}
             <div className="grid gap-2">
               <Label htmlFor="email-reply-to">Reply-to address</Label>
               <Input

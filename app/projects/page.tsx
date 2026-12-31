@@ -55,6 +55,7 @@ import { useMoney } from "@/lib/display-currency"
 import { formatHours } from "@/lib/format"
 import { formatDistanceToNowStrict } from "date-fns"
 import { billedSeconds } from "@/lib/billing"
+import { INVOICE_CURRENCY } from "@/lib/invoice-currency"
 import { agentFolderKey, dedupeAgentFolders, linkAgentFolders, suggestAgentFolders, type AgentFolderActivity } from "@/lib/agent-import-projects"
 import type { Project } from "@/lib/types"
 
@@ -62,7 +63,7 @@ const emptyForm = {
   clientId: "",
   name: "",
   rate: "",
-  currency: "USD",
+  currency: INVOICE_CURRENCY,
   status: "active" as Project["status"],
   agentFolders: [] as string[],
 }

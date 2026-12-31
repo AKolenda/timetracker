@@ -1,3 +1,5 @@
+import { isContractorEntry } from "./contractor.ts"
+
 export type TimeRange = { start: number; end: number }
 
 /** Returns only the portions of a source interval not covered by tracked time. */
@@ -26,13 +28,14 @@ export type TrackedRange = {
 }
 export type RunningRange = { id: string; projectId: string; startTime: string }
 
+/** A contractor's hours never fill or conflict with your own: two people can work at the same time. */
 export function occupiedProjectRanges(
   projectId: string,
   entries: TrackedRange[],
   timers: RunningRange[] = []
 ): TimeRange[] {
   return [
-    ...entries.filter((entry) => entry.projectId === projectId && entry.endTime)
+    ...entries.filter((entry) => entry.projectId === projectId && entry.endTime && !isContractorEntry(entry))
       .map((entry) => ({ start: Date.parse(entry.startTime), end: Date.parse(entry.endTime!) })),
     // Reserve the open interval until the timer is stopped, including paused timers:
     // pause history is not stored, so it cannot safely be subtracted.
@@ -51,12 +54,12 @@ export type EntryOverlap = { reviewKey: string; overlapMilliseconds: number }
 export function entryOverlapDetails(entries: TrackedRange[], timers: RunningRange[] = [], now = Date.now()): Map<string, EntryOverlap> {
   const reviews = new Map<string, EntryOverlap>()
   for (const entry of entries) {
-    if (!entry.endTime) continue
+    if (!entry.endTime || isContractorEntry(entry)) continue
     const start = Date.parse(entry.startTime)
     const end = Date.parse(entry.endTime)
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue
     const conflicts = [
-      ...entries.filter((other) => other.id !== entry.id && other.projectId === entry.projectId && other.endTime),
+      ...entries.filter((other) => other.id !== entry.id && other.projectId === entry.projectId && other.endTime && !isContractorEntry(other)),
       ...timers.filter((timer) => timer.projectId === entry.projectId).map((timer) => ({ ...timer, endTime: null })),
     ].filter((other) => Math.min(other.endTime ? Date.parse(other.endTime) : now, end) - Math.max(Date.parse(other.startTime), start) > OVERLAP_WARNING_TOLERANCE_MS)
     const gaps = subtractRanges({ start, end }, conflicts.map((other) => ({ start: Date.parse(other.startTime), end: other.endTime ? Date.parse(other.endTime) : now })))

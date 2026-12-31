@@ -28,6 +28,8 @@ import {
   type InvoiceSchedule,
 } from "@/lib/invoice-schedule"
 import { sendPaymentReminders } from "@/lib/send-payment-reminders"
+import { isContractorEntry } from "@/lib/contractor"
+import { mergeContractorHours } from "@/lib/merge-contractor-hours"
 
 const ONE_DAY = 86_400_000
 const SCHEDULED_NOTE = "Scheduled invoice — generated automatically"
@@ -81,6 +83,15 @@ export async function POST(request: Request) {
   const resend = new Resend(process.env.RESEND_API_KEY)
   const now = new Date()
 
+  // A contractor's latest hours go on today's invoices; if they can't be read, they go on the next one.
+  if (!dryRun) {
+    try {
+      await mergeContractorHours()
+    } catch (err) {
+      console.error("Merging contractor hours:", err instanceof Error ? err.message : err)
+    }
+  }
+
   const { data: settings } = await supabase
     .from("settings")
     .select("*")
@@ -100,7 +111,7 @@ export async function POST(request: Request) {
   const timezone = (settings?.timezone as string | undefined) || undefined
   const secondaryAccount = parseSecondaryRemittance(settings?.secondary_remittance)
   const fromAddress =
-    settings?.email_from_address || settings?.business_email || "invoices@resend.dev"
+    process.env.EMAIL_FROM_ADDRESS || settings?.email_from_address || settings?.business_email || "invoices@resend.dev"
 
   const results: Array<{
     clientId: string
@@ -160,7 +171,8 @@ export async function POST(request: Request) {
     const minLineHours = client.invoice_min_line_hours == null ? null : Number(client.invoice_min_line_hours)
 
     let timeEntries: Record<string, unknown>[]
-    // With a limit, older work can still be waiting, so what is billed goes by what no invoice names yet.
+    // With a limit, older work can still be waiting, and a contractor's hours can arrive after the days they
+    // cover were invoiced. For both, what is billed goes by what no invoice names yet.
     const billed = new Set<string>()
     try {
       if (cap) {
@@ -181,6 +193,11 @@ export async function POST(request: Request) {
           })
           continue
         }
+      }
+      timeEntries = await allRows((from, to) =>
+        supabase.from("time_entries").select("*").in("project_id", projectIds).eq("billable", true).order("id").range(from, to)
+      )
+      if (cap || timeEntries.some((e) => isContractorEntry({ id: e.id as string }))) {
         const lines = await allRows((from, to) =>
           supabase.from("invoice_line_items").select("id, source_id, source_ids").eq("type", "time").order("id").range(from, to)
         )
@@ -189,9 +206,6 @@ export async function POST(request: Request) {
           for (const id of (line.source_ids as string[] | null) ?? []) billed.add(id)
         }
       }
-      timeEntries = await allRows((from, to) =>
-        supabase.from("time_entries").select("*").in("project_id", projectIds).eq("billable", true).order("id").range(from, to)
-      )
     } catch (err) {
       results.push({
         clientId: client.id,
@@ -223,7 +237,11 @@ export async function POST(request: Request) {
     }> = []
 
     let due = timeEntries
-      .filter((e) => (cap ? !billed.has(e.id as string) && afterCapStart(e.start_time as string, client.invoice_cap_from as string | null) : !sinceMs || new Date(e.start_time as string).getTime() > sinceMs))
+      .filter((e) => {
+        if (billed.has(e.id as string)) return false
+        if (cap) return afterCapStart(e.start_time as string, client.invoice_cap_from as string | null)
+        return isContractorEntry({ id: e.id as string }) || !sinceMs || new Date(e.start_time as string).getTime() > sinceMs
+      })
       .filter((e) => projectMap.has(e.project_id as string))
       .map((e) => ({ id: e.id as string, projectId: e.project_id as string, description: (e.description as string) || "", date: e.date as string, startTime: e.start_time as string, duration: Number(e.duration), billFactor: e.bill_factor == null ? 1 : Number(e.bill_factor), invoiceLine: (e.invoice_line as string | null) ?? null }))
       .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime))
