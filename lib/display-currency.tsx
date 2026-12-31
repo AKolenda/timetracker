@@ -12,6 +12,7 @@ import {
 } from "react"
 
 import { formatCurrency } from "./format"
+import { INVOICE_CURRENCY } from "./invoice-currency"
 import { fetchQuote } from "./use-exchange-rate"
 
 export const DISPLAY_CURRENCIES = ["USD", "CAD"] as const
@@ -19,6 +20,7 @@ export type DisplayCurrency = (typeof DISPLAY_CURRENCIES)[number]
 
 // Currencies a project can bill in; each is converted into the chosen display currency.
 const SOURCE_CURRENCIES = ["USD", "EUR", "GBP", "CAD", "AUD"]
+const DEFAULT_CURRENCY: DisplayCurrency = INVOICE_CURRENCY === "CAD" ? "CAD" : "USD"
 const STORAGE_KEY = "timetracker.displayCurrency"
 const CHANGE_EVENT = "timetracker:display-currency"
 
@@ -29,9 +31,9 @@ function readStored(): DisplayCurrency {
   if (memoryChoice) return memoryChoice
   try {
     const value = window.localStorage.getItem(STORAGE_KEY)
-    return value === "CAD" ? "CAD" : "USD"
+    return DISPLAY_CURRENCIES.find((code) => code === value) ?? DEFAULT_CURRENCY
   } catch {
-    return "USD"
+    return DEFAULT_CURRENCY
   }
 }
 
@@ -54,8 +56,8 @@ interface DisplayCurrencyContext {
 const Context = createContext<DisplayCurrencyContext | null>(null)
 
 export function DisplayCurrencyProvider({ children }: { children: ReactNode }) {
-  // The server render and first paint use USD; the saved choice applies right after.
-  const currency = useSyncExternalStore(subscribe, readStored, () => "USD" as DisplayCurrency)
+  // The server render and first paint use the default; the saved choice applies right after.
+  const currency = useSyncExternalStore(subscribe, readStored, () => DEFAULT_CURRENCY)
   const [rates, setRates] = useState<Record<string, number>>({})
 
   useEffect(() => {
@@ -86,7 +88,7 @@ export function DisplayCurrencyProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const money = useCallback(
-    (amount: number, from = "USD") => {
+    (amount: number, from = INVOICE_CURRENCY) => {
       if (from === currency) return formatCurrency(amount, currency)
       const rate = rates[`${from}:${currency}`]
       return rate ? formatCurrency(amount * rate, currency) : formatCurrency(amount, from)

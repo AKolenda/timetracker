@@ -1,5 +1,6 @@
 import type { AppData, TimeEntry } from "./types.ts"
 import { billedSeconds } from "./billing.ts"
+import { INVOICE_CURRENCY } from "./invoice-currency.ts"
 import { groupTimeLines, lineAmount } from "./invoice-lines.ts"
 
 export type EstimateEntry = TimeEntry & { seconds: number; amount: number }
@@ -38,7 +39,7 @@ export function buildInvoiceEstimates(data: Pick<AppData, "clients" | "projects"
   for (const project of data.projects) {
     const client = clients.get(project.clientId)
     if (!client) continue
-    const currency = project.currency || "USD"
+    const currency = project.currency || INVOICE_CURRENCY
     const id = JSON.stringify([client.id, currency])
     const estimate = estimates.get(id) ?? { id, clientId: client.id, clientName: client.name, currency, lines: [], entryCount: 0, hours: 0, expenses: 0, subtotal: 0 }
     const entries = data.timeEntries

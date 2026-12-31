@@ -4,12 +4,7 @@ import type { Metadata } from "next"
 import "./globals.css"
 import { ThemeProvider } from "@/components/theme-provider"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar"
-import { AppSidebar } from "@/components/app-sidebar"
-import { StoreProvider } from "@/lib/store"
-import { DisplayCurrencyProvider } from "@/lib/display-currency"
-import { Toaster } from "@/components/ui/sonner"
-import { TimerTabIndicator } from "@/components/timer-tab-indicator"
+import { AppShell } from "@/components/app-shell"
 import { cn } from "@/lib/utils"
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-sans" })
@@ -38,18 +33,7 @@ export default function RootLayout({
       <body className="font-sans">
         <ThemeProvider>
           <TooltipProvider>
-            <StoreProvider>
-              <DisplayCurrencyProvider>
-              <TimerTabIndicator />
-              <SidebarProvider>
-                <AppSidebar />
-                <SidebarInset className="min-w-0">
-                  <div className="px-4 pb-8 sm:px-6">{children}</div>
-                </SidebarInset>
-              </SidebarProvider>
-              <Toaster />
-              </DisplayCurrencyProvider>
-            </StoreProvider>
+            <AppShell>{children}</AppShell>
           </TooltipProvider>
         </ThemeProvider>
       </body>

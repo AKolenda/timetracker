@@ -58,7 +58,7 @@ export async function POST(request: Request) {
   const businessName = settings?.business_name || "TimeTracker"
   const businessEmail = settings?.business_email || ""
   const businessPhone = settings?.business_phone || ""
-  const fromAddress = body.from?.trim() || "invoices@resend.dev"
+  const fromAddress = process.env.EMAIL_FROM_ADDRESS || body.from?.trim() || "invoices@resend.dev"
 
   const template = {
     subject:

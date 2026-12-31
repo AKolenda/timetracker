@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { TableRow, TableCell } from "@/components/ui/table"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { ContractorBadge } from "@/components/contractor-badge"
 import { AiChat, type ChatMessage as AiChatMessage, type ProposalImpact } from "@/components/ai-chat"
 import { useMoney } from "@/lib/display-currency"
 import { formatCurrency } from "@/lib/format"
@@ -147,7 +148,7 @@ function LineRow({ line, currency, fresh, indent, editable, onDelete }: { line: 
           ? <Button type="button" variant="ghost" size="icon-xs" aria-expanded={open} aria-label={`${open ? "Hide" : "Show"} the ${line.entries.length} entries`} onClick={() => setOpen(!open)}><ChevronRight className={cn("transition-transform motion-reduce:transition-none", open && "rotate-90")} /></Button>
           : indent && <span aria-hidden className="size-6 shrink-0 pointer-coarse:size-11" />}
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm" title={line.description}>{line.description}</p>
+          <p className="flex min-w-0 items-center gap-1.5 text-sm"><span className="truncate" title={line.description}>{line.description}</span>{line.entries.length === 1 && <ContractorBadge entry={line.entries[0]} />}</p>
           <p className="truncate text-xs text-muted-foreground tabular-nums">{lineDates(line.firstDate, line.lastDate)} · {meta}</p>
         </div>
         <span className="shrink-0 text-right text-sm tabular-nums">{formatCurrency(line.amount, currency)}</span>
@@ -160,6 +161,7 @@ function LineRow({ line, currency, fresh, indent, editable, onDelete }: { line: 
           {line.entries.map((entry) => (
             <li key={entry.id} className="group/entry flex min-h-8 items-center gap-2 text-xs text-muted-foreground">
               <span className="min-w-0 flex-1 truncate text-foreground" title={entry.description}>{entry.description || "Time entry"}</span>
+              <ContractorBadge entry={entry} />
               <span className="shrink-0 tabular-nums">{format(new Date(entry.startTime), "MMM d, HH:mm")}</span>
               <span className="w-12 shrink-0 text-right tabular-nums">{hoursLabel(entry.seconds / 3600)}h</span>
               {editable

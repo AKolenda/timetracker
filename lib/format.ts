@@ -1,4 +1,5 @@
 import { format } from "date-fns"
+import { INVOICE_CURRENCY } from "./invoice-currency.ts"
 
 export function formatDuration(seconds: number): string {
   const h = Math.floor(seconds / 3600)
@@ -29,7 +30,7 @@ export function formatHours(seconds: number): string {
 // Creating a formatter is far slower than using one, and lists format hundreds of amounts per render.
 const currencyFormatters = new Map<string, Intl.NumberFormat>()
 
-export function formatCurrency(amount: number, currency = "USD"): string {
+export function formatCurrency(amount: number, currency = INVOICE_CURRENCY): string {
   let formatter = currencyFormatters.get(currency)
   if (!formatter) {
     formatter = new Intl.NumberFormat("en-US", {

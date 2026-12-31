@@ -1,7 +1,7 @@
 import type { Invoice, SecondaryRemittance } from "./types.ts"
 
 /** Invoices are charged in this currency; a secondary currency is shown alongside it. */
-export const INVOICE_CURRENCY = "USD"
+export const INVOICE_CURRENCY = process.env.NEXT_PUBLIC_INVOICE_CURRENCY || "USD"
 
 export interface ExchangeQuote {
   rate: number
@@ -45,7 +45,7 @@ export function parseSecondaryRemittance(value: unknown): SecondaryRemittance {
   }
 }
 
-/** The currency a client's new invoices should also show, or null when they show USD only. */
+/** The currency a client's new invoices should also show, or null when they show only the invoice currency. */
 export function secondaryCurrencyFor(
   showSecondaryCurrency: boolean | null | undefined,
   account: SecondaryRemittance | null | undefined
@@ -103,7 +103,7 @@ export function hasAccountDetails(account: SecondaryRemittance | null | undefine
   return !!account && !!(account.accountName || account.bankName || account.accountNumber)
 }
 
-/** "1 USD = 1.4269 AUD" */
+/** "1 USD = 1.4269 AUD", from the invoice currency */
 export function formatRate(currency: string, rate: number): string {
   return `1 ${INVOICE_CURRENCY} = ${rate.toFixed(4)} ${currency}`
 }
@@ -160,7 +160,7 @@ export interface AccountLine {
 }
 
 export interface PaymentAccount {
-  /** Empty for a USD-only invoice, which keeps its single untitled block. */
+  /** Empty for a one-currency invoice, which keeps its single untitled block. */
   heading: string
   amount: string
   lines: AccountLine[]
@@ -189,7 +189,7 @@ export function paymentAccounts(
     const lines: AccountLine[] = []
     if (name) lines.push({ label: "Pay to", value: name })
     if (primary.bankName) lines.push({ label: "Bank", value: primary.bankName })
-    if (primary.routingNumber) lines.push({ label: "Routing", value: primary.routingNumber, mono: true })
+    if (primary.routingNumber) lines.push({ label: routingLabel(INVOICE_CURRENCY), value: primary.routingNumber, mono: true })
     if (primary.accountNumber) lines.push({ label: "Account", value: primary.accountNumber, mono: true })
     accounts.push({
       heading: dual ? `Pay in ${INVOICE_CURRENCY}` : "",

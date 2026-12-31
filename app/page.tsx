@@ -19,12 +19,14 @@ import { Button } from "@/components/ui/button"
 import { StatCard, StatGrid } from "@/components/stat-card"
 import { Fact, FactBox } from "@/components/fact-list"
 import { useExchangeRate } from "@/lib/use-exchange-rate"
+import { INVOICE_CURRENCY } from "@/lib/invoice-currency"
+import { contractorName, isContractorEntry } from "@/lib/contractor"
 
 export default function DashboardPage() {
   const { money, currency } = useMoney()
   const { data, getClient, getProject } = useStore()
   const displayCurrency = data.settings.displayCurrency
-  const { rate } = useExchangeRate("USD", displayCurrency)
+  const { rate } = useExchangeRate(INVOICE_CURRENCY, displayCurrency)
 
   const totalHours = data.timeEntries.reduce((sum, e) => sum + e.duration, 0)
   const billableEntries = data.timeEntries.filter((e) => e.billable)
@@ -169,6 +171,7 @@ export default function DashboardPage() {
                         <p className="truncate text-xs text-muted-foreground">
                           {project?.name ?? "No project"}
                           {client && ` · ${client.name}`}
+                          {isContractorEntry(entry) && ` · ${contractorName}`}
                         </p>
                       </div>
                       <div className="shrink-0 text-right">

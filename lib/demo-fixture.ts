@@ -13,6 +13,8 @@ export function demoFixture(): AppData {
     const day=Math.max(1,today-Math.floor(i/3));const start=new Date(now.getFullYear(),now.getMonth(),day,10+(i%3),0,0); const end=new Date(+start+1800000);const project=projects[i%3];const host=i%2?'http://vm.example:8080/api/data':'http://workstation.example:8080/api/data'
     return {id:`demo-entry-${i}`,projectId:project.id,description:titles[i%titles.length],startTime:start.toISOString(),endTime:end.toISOString(),duration:1800,billable:true,date:date(day),agentTimeSources:[{start:start.toISOString(),end:end.toISOString(),durationSeconds:1800,agent:i%2?'Claude':'Codex',source:'T3 Code',model:i%2?'Claude':'gpt-5.6-terra',conversationId:`fixture-demo-chat-${i}`,canonicalConversationId:`demo-chat-${i}`,conversationTitle:titles[i%titles.length],hostUrl:host,machineLabel:i%2?'Development VM':'Workstation'}]}
   })
+  // A contractor's hour, worked at the same time as one of your own entries.
+  timeEntries.unshift({...timeEntries[0],id:'contractor-demo',description:'Check the portal on small phones',agentTimeSources:[]})
   // Issued, draft, and empty histories exercise the client billing detail and pagination.
   const invoices: AppData["invoices"] = Array.from({ length: 15 }, (_, i) => {
     const status = i === 0 ? "draft" : i === 1 ? "sent" : i === 2 ? "overdue" : "paid"

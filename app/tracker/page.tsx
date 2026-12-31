@@ -91,6 +91,9 @@ import { subtractRanges, occupiedProjectRanges, entryOverlapDetails, type TimeRa
 import { conversationKey, groupConversationSources } from "@/lib/agent-time-chats"
 import { billedSeconds, formatBillFactor, normalizeBillFactor, sourcesBillFactor } from "@/lib/billing"
 import { invoicedSourceIds } from "@/lib/invoice-estimates"
+import { INVOICE_CURRENCY } from "@/lib/invoice-currency"
+import { contractorName, isContractorEntry } from "@/lib/contractor"
+import { ContractorBadge } from "@/components/contractor-badge"
 import { agentPreferenceStorageKey, mobileFixtureRequested, persistIgnoredAgentRanges, savedIgnoredAgentRanges, type IgnoredAgentRange } from "@/lib/agent-skips"
 import { intervalIsSettled } from "@/lib/summary-jobs"
 import { splitAgentRange } from "@/lib/agent-time-intervals"
@@ -650,7 +653,7 @@ export default function TrackerPage() {
     for (const entry of data.timeEntries) {
       const start = Date.parse(entry.startTime)
       const end = entry.endTime ? Date.parse(entry.endTime) : NaN
-      if (!Number.isFinite(start) || !Number.isFinite(end)) { result.set(entry.id, []); continue }
+      if (!Number.isFinite(start) || !Number.isFinite(end) || isContractorEntry(entry)) { result.set(entry.id, []); continue }
       if (entry.agentTimeSources?.length) {
         result.set(entry.id, clipAgentSources(entry.agentTimeSources.map((source) => ({
           ...source,
@@ -1289,7 +1292,7 @@ export default function TrackerPage() {
       clientName: getClient(project?.clientId ?? "")?.name ?? "",
       projectName: project?.name ?? "Unknown project",
       rate: project?.rate ?? 0,
-      currency: project?.currency ?? "USD",
+      currency: project?.currency ?? INVOICE_CURRENCY,
       date: time.date,
       time: time.endTime ? `${format(new Date(time.startTime), "HH:mm")}–${format(new Date(time.endTime), "HH:mm")}` : "",
       duration: time.duration,
@@ -1356,7 +1359,7 @@ export default function TrackerPage() {
     })
     const left = agentImportPreview.slices.filter((slice) => !chatMarks.has(slice.id)).map((slice) => {
       const project = getProject(slice.projectId)
-      return { seconds: slice.durationSeconds, amount: (billedSeconds({ duration: slice.durationSeconds, billFactor: draftDetails.get(slice.id)!.billFactor }) / 3600) * (project?.rate ?? 0), currency: project?.currency ?? "USD" }
+      return { seconds: slice.durationSeconds, amount: (billedSeconds({ duration: slice.durationSeconds, billFactor: draftDetails.get(slice.id)!.billFactor }) / 3600) * (project?.rate ?? 0), currency: project?.currency ?? INVOICE_CURRENCY }
     })
     return [
       ...(remove.length ? [{ label: "Dropping", value: figure(seen(remove)) }] : []),
@@ -1713,15 +1716,16 @@ export default function TrackerPage() {
                   <TableCell className={`font-medium whitespace-normal break-words max-sm:px-4 max-sm:py-2.5 ${overlaps ? "shadow-[inset_2px_0_0_var(--destructive)]" : ""}`}>
                     <div className={rowTitleClass}><EntryChats description={entry.description} sources={entryChatSources} start={Date.parse(entry.startTime)} end={entry.endTime ? Date.parse(entry.endTime) : NaN} labels={data.settings.agentTimeHostLabels || {}} inferred={!entry.agentTimeSources?.length} chatFactors={chatFactors} onSetChatFactor={entry.agentTimeSources?.length ? (chat, factor) => void setChatBillFactor(chat, factor) : undefined}
                       figure={<span className={rowFigureClass}>{entryClock(entry.duration)}{amount ? ` · ${money(amount, project?.currency)}` : ""}{billFactor < 1 && <BilledTime block seconds={billedSeconds(entry)} factor={billFactor} />}</span>}>
-                      <span className={rowMetaClass} title={project?.name}>{project?.name ?? "—"}</span>
+                      <span className={rowMetaClass} title={project?.name}>{project?.name ?? "—"}{isContractorEntry(entry) && ` · ${contractorName}`}</span>
                       <span className={`${rowTimeClass} inline-flex items-center justify-end gap-1`}>{range}{overlapMarker}</span>
                     </EntryChats></div>
                     {entry.agentTimeTitleStatus === "pending" && <span role="status" data-testid="entry-title-loading" className="mt-1 inline-flex items-center gap-1.5 rounded-md text-xs font-normal text-muted-foreground"><LoaderCircle className="size-3 animate-spin" aria-hidden="true" />Naming…</span>}
                     {entry.agentTimeTitleStatus === "failed" && <button type="button" className="mt-1 block cursor-pointer rounded-md text-xs font-normal text-muted-foreground underline underline-offset-4 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring" onClick={() => { void updateTimeEntry(entry.id, { agentTimeTitleStatus: "pending" }).catch(() => toast.error("Could not retry naming")) }}>Naming failed · Retry</button>}
                     <p className="mt-0.5 hidden text-xs font-normal text-muted-foreground lg:block"><span className={foldedProjectLineClass}>{project?.name ?? "—"}</span><MachineList names={entryMachines} /></p>
+                    <ContractorBadge entry={entry} className="mt-1 max-lg:hidden" />
                     <div className="mt-0.5 w-0 min-w-full space-y-0.5 text-xs font-normal text-muted-foreground lg:hidden max-sm:hidden">
                       <MetaLine project={project?.name} machines={entryMachines} />
-                      <div className="flex flex-wrap items-center gap-x-2"><span className="inline-flex items-center gap-1"><span className="tabular-nums">{range}</span>{overlapMarker}</span>
+                      <div className="flex flex-wrap items-center gap-x-2"><span className="inline-flex items-center gap-1"><span className="tabular-nums">{range}</span>{overlapMarker}</span><ContractorBadge entry={entry} />
                       <span className="ml-auto tabular-nums"><span className="text-foreground">{entryClock(entry.duration)}</span>{billFactor < 1 && <BilledTime seconds={billedSeconds(entry)} factor={billFactor} />}{amount ? ` · ${money(amount, project?.currency)}` : ""}</span></div>
                     </div>
                   </TableCell>

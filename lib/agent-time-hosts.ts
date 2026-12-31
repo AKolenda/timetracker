@@ -1,3 +1,5 @@
+import { managedSite } from "./site.ts"
+
 /** Converts the JSONB value stored by Supabase into safe, usable endpoint URLs. */
 export function parseAgentTimeHosts(value: unknown): string[] {
   if (!Array.isArray(value)) return []
@@ -7,7 +9,10 @@ export function parseAgentTimeHosts(value: unknown): string[] {
     .filter(Boolean)
 }
 
-/** Combines the VM-wide Agent Time service with any hosts saved in Settings. */
+/**
+ * Combines the VM-wide Agent Time service with any hosts saved in Settings. On a managed site only the
+ * server owner's list counts: this server can reach machines its user must not read.
+ */
 export function agentTimeUrls(
   remoteUrl: string | undefined,
   dbHosts: string[]
@@ -20,7 +25,7 @@ export function agentTimeUrls(
   return [
     ...new Set([
       ...environmentUrls,
-      ...parseAgentTimeHosts(dbHosts),
+      ...(managedSite ? [] : parseAgentTimeHosts(dbHosts)),
     ]),
   ]
 }
