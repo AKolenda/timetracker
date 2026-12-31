@@ -141,6 +141,7 @@ export async function POST(request: Request) {
   const gst = invoiceGst({ status: "sent", ...printed }, null, null)
 
   const fromAddress =
+    process.env.EMAIL_FROM_ADDRESS ||
     settings?.email_from_address ||
     settings?.business_email ||
     "invoices@resend.dev"

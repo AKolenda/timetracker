@@ -1,3 +1,5 @@
+import { isContractorEntry } from "./contractor.ts"
+
 export type TimeRange = { start: number; end: number }
 
 /** Returns only the portions of a source interval not covered by tracked time. */
@@ -26,13 +28,14 @@ export type TrackedRange = {
 }
 export type RunningRange = { id: string; projectId: string; startTime: string }
 
+/** A contractor's hours never fill or conflict with your own: two people can work at the same time. */
 export function occupiedProjectRanges(
   projectId: string,
   entries: TrackedRange[],
   timers: RunningRange[] = []
 ): TimeRange[] {
   return [
-    ...entries.filter((entry) => entry.projectId === projectId && entry.endTime)
+    ...entries.filter((entry) => entry.projectId === projectId && entry.endTime && !isContractorEntry(entry))
       .map((entry) => ({ start: Date.parse(entry.startTime), end: Date.parse(entry.endTime!) })),
     // Reserve the open interval until the timer is stopped, including paused timers:
     // pause history is not stored, so it cannot safely be subtracted.
@@ -67,7 +70,7 @@ export function entryOverlapDetails(entries: TrackedRange[], timers: RunningRang
   }
 
   for (const entry of entries) {
-    if (entry.endTime) addRange(entry)
+    if (entry.endTime && !isContractorEntry(entry)) addRange(entry)
   }
   const reviews = new Map<string, EntryOverlap>()
   if (!saved.length) return reviews

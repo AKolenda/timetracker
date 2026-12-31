@@ -2,7 +2,7 @@ import "server-only"
 import Anthropic from "@anthropic-ai/sdk"
 import { spawn } from "node:child_process"
 import { tmpdir } from "node:os"
-import { T3Unavailable, askT3, t3Catalog, t3Configured } from "./t3-agent"
+import { T3SignedOut, T3Unavailable, askT3, t3Catalog, t3Configured } from "./t3-agent"
 import { EFFORTS, type AiModel, type AiModelCatalog, type AiModelProvider, type Effort, type ModelPick } from "./ai-models"
 
 export type TextProvider = "codex" | "claude" | "api"
@@ -103,7 +103,7 @@ async function viaT3(text: string, pick: ModelPick | null | undefined, signal?: 
     try {
       return await askT3(text, fallback!, timeoutFor(fallback!.effort), signal)
     } catch (error) {
-      if (!backup || signal?.aborted || error instanceof T3Unavailable) throw error
+      if (!backup || signal?.aborted || (error instanceof T3Unavailable && !(error instanceof T3SignedOut))) throw error
       return await askT3(text, backup, timeoutFor(backup.effort), signal)
     }
   } catch (error) {

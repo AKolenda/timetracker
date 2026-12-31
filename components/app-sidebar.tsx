@@ -20,12 +20,14 @@ import {
   FileText,
   FolderKanban,
   LayoutDashboard,
+  LogOut,
   Receipt,
   Settings,
   Timer,
   Users,
   type LucideIcon,
 } from "lucide-react"
+import { managedSite } from "@/lib/site"
 import { ThemeToggle } from "@/components/theme-toggle"
 
 interface NavItem {
@@ -73,6 +75,11 @@ const itemClass =
 function isActive(pathname: string, href: string): boolean {
   if (href === "/") return pathname === "/"
   return pathname === href || pathname.startsWith(`${href}/`)
+}
+
+async function signOut() {
+  await fetch("/api/login", { method: "DELETE" }).catch(() => undefined)
+  window.location.assign("/login")
 }
 
 export function AppSidebar() {
@@ -127,6 +134,12 @@ export function AppSidebar() {
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          {managedSite && <SidebarMenuItem>
+            <SidebarMenuButton className={itemClass} onClick={() => void signOut()}>
+              <LogOut />
+              <span>Sign out</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>}
         </SidebarMenu>
         <ThemeToggle />
       </SidebarFooter>

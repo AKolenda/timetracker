@@ -71,7 +71,7 @@ export async function sendPaymentReminders({
     .in("id", due.map((plan) => plan.clientId))
   const clients = new Map((clientRows ?? []).map((row) => [row.id as string, rowToClient(row)]))
   const businessName = settings.businessName || "TimeTracker"
-  const fromAddress = settings.emailFromAddress || settings.businessEmail || "invoices@resend.dev"
+  const fromAddress = process.env.EMAIL_FROM_ADDRESS || settings.emailFromAddress || settings.businessEmail || "invoices@resend.dev"
 
   const results: ReminderResult[] = []
   for (const plan of due) {

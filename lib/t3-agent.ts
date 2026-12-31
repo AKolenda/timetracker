@@ -17,6 +17,9 @@ export const t3Configured = () => config() !== null
 /** T3 couldn't be reached or is still starting, so another way of asking the same model may work. */
 export class T3Unavailable extends Error {}
 
+/** T3 runs, but the account for this model is signed out. Another account may still answer. */
+export class T3SignedOut extends T3Unavailable {}
+
 type Selection = { provider: string; model: string; options?: Record<string, unknown> | null }
 type Listing = {
   defaults: (Selection & { backup?: Selection | null }) | null
@@ -46,6 +49,7 @@ async function call(url: string, token: string, init: RequestInit) {
   const body = await response.json().catch(() => null) as Record<string, unknown> | null
   if (response.ok) return body
   const message = typeof body?.error === "string" ? body.error : `T3 Code answered ${response.status}.`
+  if (body?.code === "not_signed_in") throw new T3SignedOut(message)
   throw response.status === 503 ? new T3Unavailable(message) : new Error(message)
 }
 
